@@ -1,73 +1,61 @@
-
-
-#writing the training loop for the Residual Vector Quantizer, for it to learn the 
-
 import argparse
 
 import torch
 import torch.nn as nn
 
-from losses.losses import (
+from rvq_codec.losses.adversarial import (
+    feature_mapping_loss,
     hinge_loss_discriminator,
     hinge_loss_generator,
-    feature_mapping_loss
 )
-from losses.msstft import MultiScaleSTFT
+from rvq_codec.losses.reconstruction import MultiScaleSTFT
 
-#args for training:
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser("Training the RVQ codec.")
-    
     parser.add_argument("--epochs", type=int, default=20, help="Number of epochs.")
     parser.add_argument("--lr", type=float, default=3e-4, help="Learning Rate.")
     parser.add_argument("--batch_size", type=int, default=10, help="Batch size.")
     parser.add_argument("--weight_decay", type=float, default=1e-4, help="AdamW weight decay.")
-    
     return parser.parse_args(argv)
 
 
-# TRAINING CLASS:
-# shortcut: single-step trainer without dataset/dataloader/checkpointing loop; wire an audio DataLoader into training_step when ready to train
+# shortcut: single-step prototype trainer; replaced by src/rvq_codec/training/trainer.py in P4
 class RVQTRAINER:
-    '''
-    takes input: 
-    generator (entire Codec) for training
-    discriminator: to get its fmaps and scores.
-    multi-scale-stft(msstft) loss for frequency and time resolution.
-    '''
-    
     def __init__(
         self,
         generator: nn.Module,
         discriminator: nn.Module,
         msstft_loss: nn.Module | None = None,
-        num_rvq_stages: int = 8, #training multiple stages
+        num_rvq_stages: int = 8,
         lr: float = 3e-4,
         weight_decay: float = 1e-4,
-    ):
+    ) -> None:
         self.generator = generator
         self.discriminator = discriminator
-        self.msstft_loss = msstft_loss if msstft_loss is not None else MultiScaleSTFT()
+        self.msstft_loss: nn.Module = (
+            msstft_loss if msstft_loss is not None else MultiScaleSTFT()
+        )
         self.rvq_stages = num_rvq_stages
         self.lr = lr
-        
+
         self.opt_gen = torch.optim.AdamW(
             self.generator.parameters(),
             lr=lr,
             weight_decay=weight_decay,
-            betas=(0.8, 0.99)
+            betas=(0.8, 0.99),
         )
         self.opt_dis = torch.optim.AdamW(
             self.discriminator.parameters(),
             lr=lr,
             weight_decay=weight_decay,
-            betas=(0.8, 0.99)
+            betas=(0.8, 0.99),
         )
-        
-    #calculate multi-scale stft (spectral loss):
+
     def spectral_loss(self, x: torch.Tensor, x_hat: torch.Tensor) -> torch.Tensor:
-        return self.msstft_loss(x, x_hat)
-        
+        loss: torch.Tensor = self.msstft_loss(x, x_hat)
+        return loss
+
     def training_step(
         self,
         x_real: torch.Tensor,
