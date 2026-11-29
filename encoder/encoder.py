@@ -4,9 +4,10 @@
 # T' = T/hop_size
 
 
+from collections.abc import Sequence
+
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from convolution.convblocks import CausalConv, CausalResBlock
 
@@ -14,15 +15,15 @@ class Encoder(nn.Module):
     
     def __init__(
         self,
-        conv_strides: list[int] = [2,4,5,8], #stages of downsampling
+        conv_strides: Sequence[int] = (2, 4, 5, 8), #stages of downsampling
         input_dim: int = 1,
         channels: int = 32, #feature-channels capturing the internal neural capacity.
         latent_dim: int = 128,
-        dilations: int = [1,3,9] 
+        dilations: Sequence[int] = (1, 3, 9)
     ):
         super().__init__()
         
-        # self.conv_strides = [2,4,5,8] #hop size = 320
+        self.conv_strides = list(conv_strides)
         
         #keeping hop size as 320: 320 samples per audio chunk (when sampled at 24kHz - 13.3ms per chunk)
         
@@ -37,15 +38,26 @@ class Encoder(nn.Module):
         )]
         
         curr_channels = channels
-        for s in conv_strides:
+        for s in self.conv_strides:
             
             #applying the 50% overlapping rule:
             k = 2*s #causes downsampling in temporal resolution.
             
             #therefore we are making up for it 
-            out_channels = channels*2 
+            out_channels = curr_channels * 2
             #out_channels get continously increased by (*2)
             
+            for d in dilations:
+                #adding the dilation layers for every iteration in the encoder.
+                layers.append(
+                    CausalResBlock(
+                        in_dim=curr_channels,
+                        out_dim=curr_channels,
+                        dilation=d
+                    )
+                )
+            
+            layers.append(nn.ELU())
             layers.append(
                 CausalConv(
                     in_dim=curr_channels,
@@ -54,16 +66,6 @@ class Encoder(nn.Module):
                     kernel_size=k
                 )
             )
-            
-            for d in dilations:
-                #adding the dilation layers for every iteration in the encoder.
-                layers.append(
-                    CausalResBlock(
-                        in_dim=curr_channels,
-                        out_dim=out_channels,
-                        dilation=d
-                    )
-                )
         
             curr_channels = out_channels #512
             #curr_channels are updated from channels to out_channels 
@@ -73,7 +75,8 @@ class Encoder(nn.Module):
             CausalConv(
                 in_dim=curr_channels, #512
                 out_dim=latent_dim, #128
-                dilation=dilations 
+                kernel_size=3,
+                dilation=1
             )
         )
         
