@@ -1,26 +1,26 @@
 
 #combining the architectures:
 
+from collections.abc import Sequence
+from typing import Optional
+
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from typing import List, Optional
 
 #importing modules:
-from convolution.convblocks import CausalConv, CausalResBlock, CausalConvTranspose
 from encoder.encoder import Encoder
 from decoder.decoder import Decoder
 from quantizer.rvq import ResidualVectorQuantizer
 
-class Codec(nn.Model):
+class Codec(nn.Module):
     
     def __init__(
         self,
         input_channels: int = 1, #mono=1, stereo=2
         channels: int = 32, #feature map 
         latent_dim: int = 128, #embeddings_dim
-        strides: list[int]=[2,4,5,8],
-        dilations: list[int] = [1,3,9],
+        strides: Sequence[int] = (2, 4, 5, 8),
+        dilations: Sequence[int] = (1, 3, 9),
         num_stages: int = 8, #rvq
         num_embeddings: int = 1024,
         commitment_cost: float = 0.25,
@@ -49,18 +49,22 @@ class Codec(nn.Model):
             out_channels=input_channels,
             channels=channels,
             latent_dim=latent_dim,
-            strides=strides,
-            dilations=dilations,
+            strides=list(reversed(strides)),
+            dilations=list(reversed(dilations)),
         )
         
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        z: torch.Tensor,
+        n_active_stages: Optional[int] = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         #x: (B,1,T)
         z_out = self.encoder(z) #(B, D, T/hop_size)
         
         #from the rvq, we had changed the sizes: (B,T',D)
         z_out = z_out.transpose(1,2)
         
-        z_quantised, codebook_indices, total_loss = self.rvq(z_out) #quantized
+        z_quantised, codebook_indices, total_loss = self.rvq(z_out, n_active_stages=n_active_stages) #quantized
         
         #restructuring: (B,D,T')
         z_quantised = z_quantised.transpose(1,2)
