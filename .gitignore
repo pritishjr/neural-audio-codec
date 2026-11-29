@@ -7,7 +7,23 @@ wheels/
 *.egg-info
 
 # Virtual environments
-.venv
+.venv/
 
+# Tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data, checkpoints, and experiment logs
+data/
+checkpoints/
+wandb/
+*.pt
+*.pth
+*.ckpt
+
+# OS and editor files
 .DS_Store
-.vscode
+.vscode/
+
+.ua/
