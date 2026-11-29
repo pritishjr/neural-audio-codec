@@ -1,10 +1,10 @@
 # Stream-VQ: Build Plan for a Causal RVQ Speech Codec
 
-**Project:** Stream-VQ (`rvq_codec`) · **Status:** Baseline Locked (v2, 2026-11-29) · **Reader:** coding agent.
+**Project:** Stream-VQ (`rvq_codec`) · **Status:** Baseline Locked (v2.1, 2026-11-30) · **Reader:** coding agent.
 
-Build Stream-VQ as two isolated systems — a PyTorch **training stack** (`src/rvq_codec/`) and a **PyTorch-free real-time runtime** (`runtime/`) — across 12 gated phases (P0–P11). Finish and verify each phase's **Gate** before starting any dependent phase.
+Build Stream-VQ as two isolated systems — a PyTorch **training stack** (`src/rvq_codec/`) and a **PyTorch-free real-time runtime** (`runtime/`) — across 13 gated phases (P0–P12). Finish and verify each phase's **Gate** before starting any dependent phase.
 
-> **Decision log pointer:** Read [`docs/decisions.md`](docs/decisions.md) before changing any locked architecture parameter, causal padding/RF math, quantizer update rule, ONNX boundary, or wire-format choice (D1–D12). Record every new plan change there with date and rationale before editing code.
+> **Decision log pointer:** Read [`docs/decisions.md`](docs/decisions.md) before changing any locked architecture parameter, causal padding/RF math, quantizer update rule, ONNX boundary, wire-format choice, or Space deployment design (D1–D13). Record every new plan change there with date and rationale before editing code.
 
 ---
 
@@ -139,9 +139,11 @@ RUNTIME (runtime/, Python + ONNX Runtime + NumPy + sounddevice — PyTorch-free)
 ```text
 Neural-Audio-Codec/          # Project: Stream-VQ
 ├── pyproject.toml           # requires-python >= 3.12 (.python-version = 3.13); runtime core + [train] + [dev]
+├── app.py                   # Root Gradio CPU-only HF Space demo (P12; PyTorch-free)
+├── requirements.txt         # HF Space runtime-only dependencies (P12; zero torch/sounddevice)
 ├── Makefile                 # targets: test, lint, train, export
 ├── .pre-commit-config.yaml
-├── .github/workflows/ci.yaml
+├── .github/workflows/       # ci.yaml, deploy_space.yaml (tag/manual sync to HF Space)
 ├── docker/                  # Dockerfile.train (CUDA+PyTorch), Dockerfile.runtime (PyTorch-free)
 ├── configs/
 │   ├── model/               # codec.yaml, discriminator.yaml
@@ -191,6 +193,7 @@ Neural-Audio-Codec/          # Project: Stream-VQ
 | P9 | Jitter buffer & PLC | P8 | B |
 | P10 | End-to-end integration & latency | P7, P9 | Join |
 | P11 | Hardening & release | P10 | Join |
+| P12 | Public demo & deployment (HF Space) | P11 | Release |
 
 *Track B (P8–P9) depends only on integer codes and runs in parallel with Track A using a stub codec.*
 
@@ -299,7 +302,7 @@ Neural-Audio-Codec/          # Project: Stream-VQ
   - `decoder_step.onnx`: `(z_q, *dec_states) -> (audio_chunk, *next_dec_states)`
   - `codebooks.npy`: float32 `(N, K, D)` array
   - `manifest.json`: `protocol_version`, `sample_rate`, `hop`, `N`, `K`, `D`, `bits_per_code`, `encoder_state_shapes`, `decoder_state_shapes`, `checkpoint_commit`.
-- `src/rvq_codec/export/quantize_weights.py`: separate int8 conv-weight quantization step (codebooks remain float32).
+- `src/rvq_codec/export/quantize_weights.py`: separate int8 conv-weight quantization step producing `encoder_step_int8.onnx` and `decoder_step_int8.onnx` alongside the `fp32` graphs (codebooks remain float32).
 - `runtime/inference.py`: ONNX Runtime CPU loader + NumPy RVQ quantize/dequantize.
 - Benchmark RTF on **Apple Silicon M-series CPU (single-threaded ONNX Runtime)**.
 
@@ -341,7 +344,7 @@ Neural-Audio-Codec/          # Project: Stream-VQ
 
 ### P10 — End-to-End Integration & Latency Validation
 **Build:**
-- `runtime/pipeline.py`: connects `sounddevice` capture/playback, `runtime/inference.py`, packetizer, UDP transport, jitter buffer, playout clock, and PLC.
+- `runtime/pipeline.py`: connects `sounddevice` capture/playback (imported lazily inside `pipeline.py` so headless servers without PortAudio can import other `runtime/` modules), `runtime/inference.py`, packetizer, UDP transport, jitter buffer, playout clock, and PLC.
 - `scripts/run_realtime_demo.py`: two-process `localhost` demo (supports both live mic/speaker via `sounddevice` and deterministic WAV-file loopback for automated tests).
 - Monotonic-timestamp latency harness (sender/receiver `time.monotonic_ns()` keyed by `uint32` `frame_index`).
 - Network impairment suite via `network_sim.py` (plus macOS `dnctl`/`pfctl` locally or Linux `tc netem` inside the P11 runtime Docker container).
@@ -363,6 +366,20 @@ Neural-Audio-Codec/          # Project: Stream-VQ
 - Fresh clone passes `make lint && make test`.
 - `docker/Dockerfile.runtime` fails `python -c "import torch"` (`ModuleNotFoundError`) and passes `tests/network/` + WAV loopback.
 - Training run is reproducible from a committed config + git SHA + seed.
+
+---
+
+### P12 — Public Demo & Deployment (Hugging Face Space)
+**Build:**
+- Upload P7 artifacts (`encoder_step.onnx`, `decoder_step.onnx`, `encoder_step_int8.onnx`, `decoder_step_int8.onnx`, `codebooks.npy`, `manifest.json`) plus 2–3 short LibriSpeech `test-clean` (CC BY 4.0) WAV example clips to a dedicated HF Model Repo (`pritishjr/stream-vq-onnx`) so zero weights or audio binaries live in git.
+- Root `app.py` (Gradio CPU-only): downloads & caches artifacts + example clips via `huggingface_hub` at startup; accepts mic/upload via `gr.Audio(type="numpy")`, downmixes to mono + resamples to `16 kHz` (`scipy.signal.resample_poly`), caps clips at `10 s`, and runs PyTorch-free `runtime/inference.py` + `network_sim.py` + `buffer.py` + `plc.py`.
+- Full diagnostic controls & outputs: RVQ stages (`1..8`), packet loss (`0–15%`), burst-loss toggle, jitter/reordering slider, PLC mode (`Off` / `v1 Audio Repeat` / `v2 Latent Repeat`), precision (`int8` default / `fp32`), deterministic seed; outputs reconstructed audio, stats table (bitrate, encode/decode RTF, simulated codec-side latency, frames lost/late/concealed), and side-by-side waveform + log-mel spectrogram comparison (`matplotlib`).
+- Root `requirements.txt` (PyTorch-free, no `sounddevice`: `gradio`, `numpy`, `onnxruntime`, `scipy`, `matplotlib`, `huggingface_hub`), `README.md` YAML frontmatter (`sdk: gradio`, `app_file: app.py`, `python_version: 3.13`), and `.github/workflows/deploy_space.yaml` syncing to HF Space on release tags (`v*`) + manual `workflow_dispatch` via `HF_TOKEN`.
+
+**Gate:**
+- Headless smoke test executes `app.py`'s inference handler end-to-end on CPU for both `int8` and `fp32` with zero `torch` and zero `sounddevice` imports.
+- CI verifies `requirements.txt` contains neither `torch` nor `sounddevice`.
+- Live Hugging Face Space URL verified on free CPU hardware: bundled example clip reconstructs cleanly with playable audio, diagnostic plots, and RTF/latency stats.
 
 ---
 
