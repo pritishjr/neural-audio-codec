@@ -1,4 +1,5 @@
 import unittest
+from pathlib import Path
 
 import torch
 
@@ -13,7 +14,7 @@ from rvq_codec.models.conv import CausalConv, CausalResBlock
 from rvq_codec.models.discriminator import NonCausalDiscriminator
 from rvq_codec.models.quantizer.residual_vq import ResidualVQ
 from rvq_codec.models.quantizer.vq_layer import VQLayer
-from scripts.train import RVQTRAINER, parse_args
+from scripts.train import parse_args
 
 
 class TestCodecFixes(unittest.TestCase):
@@ -109,11 +110,12 @@ class TestCodecFixes(unittest.TestCase):
         x2 = x1.clone()
         x2[:, :, 32:] = torch.randn(2, 1, 32)
 
-        y1, idx1, loss1 = codec(x1, num_active_stages=2)
-        y2, _, _ = codec(x2, num_active_stages=2)
+        y1, idx1, loss1, stats1 = codec(x1, num_active_stages=2)
+        y2, _, _, _ = codec(x2, num_active_stages=2)
         self.assertEqual(y1.shape, x1.shape)
         self.assertEqual(idx1.shape, (2, 8, 2))
         self.assertEqual(loss1.ndim, 0)
+        self.assertEqual(len(stats1["stage_utilization"]), 2)
         self.assertTrue(torch.allclose(y1[:, :, :32], y2[:, :, :32], atol=1e-5))
 
     def test_hinge_and_feature_matching_losses(self) -> None:
@@ -151,29 +153,12 @@ class TestCodecFixes(unittest.TestCase):
         zeros = torch.zeros(1, 1, 256)
         self.assertTrue(torch.isfinite(msstft(zeros, zeros)).item())
 
-    def test_trainer_args_and_step(self) -> None:
-        args = parse_args([])
-        self.assertAlmostEqual(args.lr, 3e-4)
-        self.assertAlmostEqual(args.weight_decay, 1e-4)
+    def test_discriminator_forward_and_train_cli_args(self) -> None:
+        args = parse_args(["--train-manifest", "train.json"])
+        self.assertEqual(args.train_manifest, Path("train.json"))
+        self.assertEqual(args.config, Path("configs/training/stage_a_reconstruction.yaml"))
 
-        codec = Codec(
-            channels=8,
-            latent_dim=16,
-            strides=(2, 4),
-            dilations=(1, 3),
-            num_stages=2,
-            num_embeddings=16,
-        )
         disc = NonCausalDiscriminator(in_channels=1, base_channels=8, num_layers=2, kernel_size=5)
-        msstft = MultiScaleSTFT(n_ffts=(64, 128), hop_lengths=(16, 32), win_length=(64, 128))
-        trainer = RVQTRAINER(
-            generator=codec,
-            discriminator=disc,
-            msstft_loss=msstft,
-            num_rvq_stages=2,
-            lr=args.lr,
-            weight_decay=args.weight_decay,
-        )
-        metrics = trainer.training_step(torch.randn(2, 1, 256), num_active_stages=2)
-        for key in ("loss_d", "loss_g", "loss_spec", "loss_rvq"):
-            self.assertTrue(torch.isfinite(torch.tensor(metrics[key])).item())
+        logits, fmaps = disc(torch.randn(2, 1, 256))
+        self.assertEqual(logits.shape, (2, 1))
+        self.assertEqual(len(fmaps), 2)

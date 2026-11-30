@@ -23,6 +23,8 @@ class Codec(nn.Module):
         num_embeddings: int = 1024,
         commitment_cost: float = 0.25,
         update_mode: UpdateMode = "ema",
+        ema_decay: float = 0.99,
+        dead_code_patience: int = 50,
     ) -> None:
         super().__init__()
 
@@ -39,6 +41,8 @@ class Codec(nn.Module):
             embeddings_dim=latent_dim,
             commitment_cost=commitment_cost,
             update_mode=update_mode,
+            ema_decay=ema_decay,
+            dead_code_patience=dead_code_patience,
         )
         self.decoder = Decoder(
             out_channels=input_channels,
@@ -99,15 +103,15 @@ class Codec(nn.Module):
         self,
         x: torch.Tensor,
         num_active_stages: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, dict[str, list[float]]]:
         if x.size(-1) <= 0 or x.size(-1) % self.hop_size != 0:
             raise ValueError(
                 f"Input length must be a positive multiple of hop_size={self.hop_size}, "
                 f"got {x.size(-1)}"
             )
         z_out = self.encoder(x).transpose(1, 2)
-        z_quantised, codebook_indices, total_loss, _ = self.rvq(
+        z_quantised, codebook_indices, total_loss, rvq_stats = self.rvq(
             z_out, num_active_stages=num_active_stages
         )
         z_decoded = self.decoder(z_quantised.transpose(1, 2))
-        return z_decoded, codebook_indices, total_loss
+        return z_decoded, codebook_indices, total_loss, rvq_stats

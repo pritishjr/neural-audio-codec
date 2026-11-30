@@ -18,7 +18,7 @@ def test_default_hop320_shapes(length: int) -> None:
     with torch.no_grad():
         z = codec.encoder(x)
         assert z.shape == (2, 128, length // 320)
-        x_hat, codes, _ = codec(x)
+        x_hat, codes, _, _ = codec(x)
         assert x_hat.shape == (2, 1, length)
         assert codes.shape == (2, length // 320, 8)
 
@@ -30,12 +30,12 @@ def test_default_hop320_block_causality_bit_identical() -> None:
 
     x1 = torch.randn(1, 1, 3200)
     with torch.no_grad():
-        y1, _, _ = codec(x1)
+        y1, _, _, _ = codec(x1)
         for k in (1, 4, 7):
             t = k * 320
             x2 = x1.clone()
             x2[:, :, t:] = torch.randn(1, 1, 3200 - t)
-            y2, _, _ = codec(x2)
+            y2, _, _, _ = codec(x2)
             assert torch.equal(y1[:, :, :t], y2[:, :, :t])
 
 
@@ -145,7 +145,7 @@ def test_encoder_decoder_and_codec_streaming_step_equivalence() -> None:
 
     x = torch.randn(1, 1, 6 * 320)
     with torch.no_grad():
-        y_offline, _, _ = codec(x)
+        y_offline, _, _, _ = codec(x)
 
         enc_states = codec.init_encoder_states(1)
         dec_states = codec.init_decoder_states(1)
