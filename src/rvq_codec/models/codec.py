@@ -5,7 +5,8 @@ import torch.nn as nn
 
 from rvq_codec.models.decoder import Decoder
 from rvq_codec.models.encoder import Encoder
-from rvq_codec.models.quantizer.residual_vq import ResidualVectorQuantizer
+from rvq_codec.models.quantizer.residual_vq import ResidualVQ
+from rvq_codec.models.quantizer.vq_layer import UpdateMode
 
 
 class Codec(nn.Module):
@@ -19,6 +20,7 @@ class Codec(nn.Module):
         num_stages: int = 8,
         num_embeddings: int = 1024,
         commitment_cost: float = 0.25,
+        update_mode: UpdateMode = "ema",
     ) -> None:
         super().__init__()
 
@@ -29,11 +31,12 @@ class Codec(nn.Module):
             latent_dim=latent_dim,
             dilations=dilations,
         )
-        self.rvq = ResidualVectorQuantizer(
-            num_stages,
-            num_embeddings,
+        self.rvq = ResidualVQ(
+            num_stages=num_stages,
+            num_embeddings=num_embeddings,
             embeddings_dim=latent_dim,
             commitment_cost=commitment_cost,
+            update_mode=update_mode,
         )
         self.decoder = Decoder(
             out_channels=input_channels,
@@ -46,11 +49,11 @@ class Codec(nn.Module):
     def forward(
         self,
         z: torch.Tensor,
-        n_active_stages: int | None = None,
+        num_active_stages: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         z_out = self.encoder(z).transpose(1, 2)
-        z_quantised, codebook_indices, total_loss = self.rvq(
-            z_out, n_active_stages=n_active_stages
+        z_quantised, codebook_indices, total_loss, _ = self.rvq(
+            z_out, num_active_stages=num_active_stages
         )
         z_decoded = self.decoder(z_quantised.transpose(1, 2))
         return z_decoded, codebook_indices, total_loss

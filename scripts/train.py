@@ -59,9 +59,9 @@ class RVQTRAINER:
     def training_step(
         self,
         x_real: torch.Tensor,
-        n_active_stages: int | None = None,
+        num_active_stages: int | None = None,
     ) -> dict[str, float]:
-        x_fake, _, rvq_loss = self.generator(x_real, n_active_stages=n_active_stages)
+        x_fake, _, rvq_loss = self.generator(x_real, num_active_stages=num_active_stages)
 
         # Discriminator step
         self.opt_dis.zero_grad()
