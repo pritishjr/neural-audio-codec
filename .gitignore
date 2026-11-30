@@ -15,8 +15,8 @@ wheels/
 .ruff_cache/
 
 # Data, checkpoints, and experiment logs
-data/
-checkpoints/
+/data/
+/checkpoints/
 wandb/
 *.pt
 *.pth
