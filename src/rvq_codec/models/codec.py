@@ -10,6 +10,8 @@ from rvq_codec.models.quantizer.vq_layer import UpdateMode
 
 
 class Codec(nn.Module):
+    """Authoritative Stream-VQ composition of Encoder, ResidualVQ, and Decoder."""
+
     def __init__(
         self,
         input_channels: int = 1,
@@ -46,12 +48,64 @@ class Codec(nn.Module):
             dilations=list(reversed(dilations)),
         )
 
+    @property
+    def hop_size(self) -> int:
+        return self.encoder.hop_size
+
+    def encoder_state_shapes(self, batch_size: int) -> list[tuple[int, int, int]]:
+        return self.encoder.state_shapes(batch_size)
+
+    def decoder_state_shapes(self, batch_size: int) -> list[tuple[int, int, int]]:
+        return self.decoder.state_shapes(batch_size)
+
+    def init_encoder_states(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> list[torch.Tensor]:
+        return self.encoder.init_states(batch_size, device=device, dtype=dtype)
+
+    def init_decoder_states(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> list[torch.Tensor]:
+        return self.decoder.init_states(batch_size, device=device, dtype=dtype)
+
+    def encode_step(
+        self,
+        x: torch.Tensor,
+        states: Sequence[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        if x.size(-1) <= 0 or x.size(-1) % self.hop_size != 0:
+            raise ValueError(
+                f"Input length must be a positive multiple of hop_size={self.hop_size}, "
+                f"got {x.size(-1)}"
+            )
+        return self.encoder.step(x, states)
+
+    def decode_step(
+        self,
+        z_q: torch.Tensor,
+        states: Sequence[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        return self.decoder.step(z_q, states)
+
     def forward(
         self,
-        z: torch.Tensor,
+        x: torch.Tensor,
         num_active_stages: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        z_out = self.encoder(z).transpose(1, 2)
+        if x.size(-1) <= 0 or x.size(-1) % self.hop_size != 0:
+            raise ValueError(
+                f"Input length must be a positive multiple of hop_size={self.hop_size}, "
+                f"got {x.size(-1)}"
+            )
+        z_out = self.encoder(x).transpose(1, 2)
         z_quantised, codebook_indices, total_loss, _ = self.rvq(
             z_out, num_active_stages=num_active_stages
         )

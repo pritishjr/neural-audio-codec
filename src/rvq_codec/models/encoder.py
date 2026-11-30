@@ -3,11 +3,17 @@ from collections.abc import Sequence
 import torch
 import torch.nn as nn
 
-from rvq_codec.models.conv import CausalConv, CausalResBlock
+from rvq_codec.models.conv import (
+    CausalConv,
+    CausalResBlock,
+    init_states_for,
+    state_shapes_for,
+    step_sequential,
+)
 
 
 class Encoder(nn.Module):
-    """Downsamples (B, input_dim, T) waveforms into (B, latent_dim, T // hop_size)."""
+    """Block-causal waveform encoder: (B, input_dim, T) -> (B, latent_dim, T // hop_size)."""
 
     def __init__(
         self,
@@ -20,6 +26,7 @@ class Encoder(nn.Module):
         super().__init__()
 
         self.conv_strides = list(conv_strides)
+        self.dilations = list(dilations)
         self.hop_size = 1
         for s in self.conv_strides:
             self.hop_size *= s
@@ -37,7 +44,7 @@ class Encoder(nn.Module):
             k = 2 * s
             out_channels = curr_channels * 2
 
-            for d in dilations:
+            for d in self.dilations:
                 layers.append(
                     CausalResBlock(
                         in_dim=curr_channels,
@@ -69,5 +76,25 @@ class Encoder(nn.Module):
 
         self.model = nn.Sequential(*layers)
 
+    def state_shapes(self, batch_size: int) -> list[tuple[int, int, int]]:
+        return state_shapes_for(self.model, batch_size)
+
+    def init_states(
+        self,
+        batch_size: int,
+        *,
+        device: torch.device | None = None,
+        dtype: torch.dtype | None = None,
+    ) -> list[torch.Tensor]:
+        return init_states_for(self.model, batch_size, device=device, dtype=dtype)
+
+    def step(
+        self,
+        x: torch.Tensor,
+        states: Sequence[torch.Tensor],
+    ) -> tuple[torch.Tensor, list[torch.Tensor]]:
+        return step_sequential(self.model, x, states)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.model(x)
+        out: torch.Tensor = self.model(x)
+        return out
