@@ -5,6 +5,7 @@
 Build Stream-VQ as two isolated systems — a PyTorch **training stack** (`src/rvq_codec/`) and a **PyTorch-free real-time runtime** (`runtime/`) — across 13 gated phases (P0–P12). Finish and verify each phase's **Gate** before starting any dependent phase.
 
 > **Decision log pointer:** Read [`docs/decisions.md`](docs/decisions.md) before changing any locked architecture parameter, causal padding/RF math, quantizer update rule, ONNX boundary, wire-format choice, or Space deployment design (D1–D13). Record every new plan change there with date and rationale before editing code.
+> **Phase register:** Log each completed phase (timestamp, commits, what changed, gate results) in [`docs/phase_register.md`](docs/phase_register.md).
 
 ---
 
