@@ -1,0 +1,17 @@
+sample_rate: 16000
+hop_size: 320
+context_samples: 2880
+clip_seconds: 2.0
+min_clip_seconds: 1.0
+max_clip_seconds: 3.0
+target_rms_db: -20.0
+trim_silence_db: -40.0
+augment:
+  enabled: true
+  gain_db_range: [-6.0, 6.0]
+  noise_snr_db_range: [25.0, 45.0]
+  noise_prob: 0.5
+splits:
+  train: train-clean-100
+  val: dev-clean
+  test: test-clean
