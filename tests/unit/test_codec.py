@@ -11,7 +11,7 @@ from rvq_codec.losses.adversarial import (
 from rvq_codec.losses.reconstruction import MultiScaleSTFT
 from rvq_codec.models.codec import Codec
 from rvq_codec.models.conv import CausalConv, CausalResBlock
-from rvq_codec.models.discriminator import NonCausalDiscriminator
+from rvq_codec.models.discriminator import CodecDiscriminator
 from rvq_codec.models.quantizer.residual_vq import ResidualVQ
 from rvq_codec.models.quantizer.vq_layer import VQLayer
 from scripts.train import parse_args
@@ -158,7 +158,18 @@ class TestCodecFixes(unittest.TestCase):
         self.assertEqual(args.train_manifest, Path("train.json"))
         self.assertEqual(args.config, Path("configs/training/stage_a_reconstruction.yaml"))
 
-        disc = NonCausalDiscriminator(in_channels=1, base_channels=8, num_layers=2, kernel_size=5)
-        logits, fmaps = disc(torch.randn(2, 1, 256))
-        self.assertEqual(logits.shape, (2, 1))
-        self.assertEqual(len(fmaps), 2)
+        disc = CodecDiscriminator(
+            msd_scales=2,
+            msd_base_channels=8,
+            stft_n_ffts=(64, 128),
+            stft_hop_lengths=(16, 32),
+            stft_win_lengths=(64, 128),
+            stft_channels=8,
+        )
+        logits, fmaps = disc(torch.randn(2, 1, 512))
+        self.assertEqual(len(logits), 4)
+        self.assertEqual(len(fmaps), 4)
+        for lg in logits:
+            self.assertEqual(lg.size(0), 2)
+            self.assertEqual(lg.size(1), 1)
+            self.assertGreater(lg.numel(), 2)
