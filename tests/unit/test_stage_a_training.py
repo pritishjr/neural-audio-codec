@@ -17,6 +17,7 @@ from rvq_codec.training.trainer import (
     build_codec,
 )
 from rvq_codec.utils.config import load_config
+from scripts.train import parse_args
 
 
 def _make_speech_like_clip(seconds: float = 2.0, sr: int = 16000) -> torch.Tensor:
@@ -35,6 +36,12 @@ def _make_speech_like_clip(seconds: float = 2.0, sr: int = 16000) -> torch.Tenso
 
 def test_stage_a_yaml_config_loads_strictly() -> None:
     cfg = load_config(Path("configs/training/stage_a_reconstruction.yaml"), StageAConfig)
+    assert cfg.batch_size == 128
+    assert cfg.lr == pytest.approx(6e-4)
+    assert cfg.max_steps == 20000
+    assert cfg.val_every == 500
+    assert cfg.checkpoint_every == 2500
+    assert cfg.wandb_enabled is True
     assert cfg.model.num_stages == 8
     assert cfg.model.num_embeddings == 1024
     assert cfg.model.update_mode == "ema"
@@ -127,13 +134,79 @@ def test_checkpoint_saves_config_and_restores_weights_and_optimizer(tmp_path: Pa
         assert torch.equal(v1, v2)
 
 
+def test_trainer_resume_validate_zero_stages_and_cli_flags(tmp_path: Path) -> None:
+    cfg = StageAConfig(
+        max_steps=3,
+        log_every=0,
+        val_every=0,
+        checkpoint_every=0,
+        checkpoint_dir=str(tmp_path / "ckpts"),
+        log_file=None,
+        model=ModelConfig(
+            channels=8,
+            latent_dim=16,
+            strides=(2, 4),
+            dilations=(1,),
+            num_stages=2,
+            num_embeddings=16,
+        ),
+        loss=LossConfig(n_ffts=(64, 128), hop_lengths=(16, 32), win_lengths=(64, 128)),
+    )
+    batch = [{"waveform": torch.randn(2, 1, 256)}]
+    t1 = StageATrainer(build_codec(cfg.model), cfg, device="cpu")
+    t1.fit(batch)
+    assert t1.step == 3
+    ckpt = tmp_path / "ckpts" / "latest.pt"
+    assert ckpt.is_file()
+
+    cfg2 = StageAConfig(**{**cfg.__dict__, "max_steps": 5})
+    t2 = StageATrainer(build_codec(cfg2.model), cfg2, device="cpu")
+    t2.resume(ckpt)
+    assert t2.step == 3
+    assert t2.epoch == t1.epoch
+    history = t2.fit(batch)
+    assert len(history) == 2
+    assert t2.step == 5
+
+    with pytest.raises(ValueError, match="num_active_stages"):
+        t2.validate(batch, num_active_stages=0)
+
+    args = parse_args(
+        ["--train-manifest", "t.json", "--num-workers", "4", "--resume", str(ckpt)]
+    )
+    assert args.num_workers == 4
+    assert args.resume == ckpt
+
+    # Verify W&B audio logging (masked span) and clean finish() on fit exit.
+    logged: list[dict[str, object]] = []
+    finished = False
+
+    class _FakeWandbRun:
+        def log(self, data: dict[str, object], step: int = 0) -> None:
+            logged.append(data)
+
+        def finish(self) -> None:
+            nonlocal finished
+            finished = True
+
+    cfg3 = StageAConfig(**{**cfg.__dict__, "max_steps": 1, "val_every": 1})
+    t3 = StageATrainer(build_codec(cfg3.model), cfg3, device="cpu", sample_rate=16000)
+    t3._wandb_run = _FakeWandbRun()
+    mask = torch.zeros(2, 256, dtype=torch.bool)
+    mask[:, 64:] = True
+    masked_batch = [{"waveform": torch.randn(2, 1, 256), "loss_mask": mask}]
+    t3.fit(masked_batch, val_loader=masked_batch)
+    assert finished is True
+    assert any("val/audio_1_orig" in entry and "val/audio_2_recon" in entry for entry in logged)
+
+
 def test_single_clip_overfit_utilization_and_monotonic_residual_norm(tmp_path: Path) -> None:
     torch.manual_seed(0)
     clip = _make_speech_like_clip(seconds=2.0, sr=16000)  # 32,000 samples = 100 frames @ hop=320
 
     cfg = StageAConfig(
         seed=0,
-        lr=2e-3,
+        lr=1e-3,
         weight_decay=0.0,
         grad_clip_norm=5.0,
         batch_size=1,
