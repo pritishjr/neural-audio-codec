@@ -13,7 +13,8 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P6 | Streaming Wrapper & Equivalence | Done (re-run gate on Stage B ckpt after P5) | 2026-12-03 00:40 +0530 | `25c6e16..e6e86ea` |
 | P7 | ONNX Export & Int8 Optimization | Pending | — | — |
 | P8 | Runtime Bitstream & UDP Transport | Done | 2026-12-03 00:56 +0530 | `d16adc0..6b2a905` |
-| P9–P12 | Remaining phases | Pending | — | — |
+| P9 | Jitter Buffer & PLC | Done | 2026-12-03 02:11 +0530 | `8d7de1a..cd811da` |
+| P10–P12 | Remaining phases | Pending | — | — |
 
 ---
 
@@ -107,3 +108,13 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `runtime/transport/network_sim.py` (`NetworkSimConfig`, `NetworkSimulator`, `ScheduledPacket`): seeded deterministic random loss, burst loss, jitter, reordering, and duplicate injection.
   - Added `tests/unit/test_packetizer.py` (`11` tests) and `tests/network/test_udp_transport.py` (`3` tests).
 - **Gate:** `make lint` (`ruff` + `mypy`, 44 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/unit/test_packetizer.py tests/network/test_udp_transport.py tests/unit/test_runtime_isolation.py` (`15/15` in `0.14s`).
+
+---
+
+## P9 — Jitter Buffer & PLC
+- **Completed (`2026-12-03 02:11 +0530`, strictly PyTorch-free):**
+  - Added `runtime/jitter_buffer/buffer.py` (`JitterBuffer`, `JitterBufferStats`, `seq_diff`/`seq_lt`): thread-safe `seq_num`-keyed ring buffer (`target_depth=3` / `60 ms`, modular `uint16` arithmetic), rejecting late, duplicate, and overflow packets without overwriting played slots.
+  - Added `runtime/jitter_buffer/playout_clock.py` (`PlayoutClock`): monotonic `20 ms` playout ticker supporting real-time pacing (`wait_next_tick`/`start`/`stop`) and deterministic tick loops (`run_ticks`).
+  - Added `runtime/jitter_buffer/plc.py` (`BasePLC`, `NullPLC`, `AudioRepeatPLC` v1 with crossfade, `LatentRepeatPLC` v2 damping `z_q` through `decode_fn`, `create_plc`): continuous piecewise-linear fade to exact silence after `3` consecutive lost frames.
+  - Added `tests/network/test_jitter_buffer_plc.py` (`8` tests using a deterministic PyTorch-free stub codec across `5%` loss, `15%` loss, and `5`-frame burst loss for both v1 and v2, plus `uint16` wraparound and late/duplicate rejection).
+- **Gate:** `make lint` (`ruff` + `mypy`, 48 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/network/ tests/unit/test_packetizer.py tests/unit/test_runtime_isolation.py` (`23/23` in `0.18s`).
