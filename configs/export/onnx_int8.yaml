@@ -1,0 +1,5 @@
+sample_rate: 16000
+protocol_version: 1
+opset_version: 17
+quantize_int8: true
+verify_tolerance: 0.0001
