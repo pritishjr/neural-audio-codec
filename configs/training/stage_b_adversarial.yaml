@@ -11,7 +11,8 @@ grad_clip_norm_d: 1.0
 batch_size: 64
 max_steps: 20000
 quantizer_dropout: true
-early_stopping_patience: 12
+# Disable loss_recon early stopping for GAN fine-tuning (recon rises slightly as D sharpens audio).
+early_stopping_patience: 0
 early_stopping_min_delta: 0.001
 amp_dtype: bf16
 max_non_finite_steps: 10

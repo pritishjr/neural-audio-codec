@@ -34,6 +34,7 @@ from rvq_codec.training.stage_b import (
 from rvq_codec.training.trainer import ModelConfig, StageAConfig, build_codec
 from rvq_codec.utils.config import load_config
 from scripts.evaluate import parse_args as parse_eval_args
+from scripts.train import _apply_cli_overrides
 from scripts.train import parse_args as parse_train_args
 
 
@@ -53,16 +54,42 @@ def test_stage_b_yaml_config_and_cli_parsing() -> None:
     assert cfg.batch_size == 64
     assert cfg.init_from_stage_a == "checkpoints/stage_a/latest.pt"
     assert cfg.warmup_steps == 500
-    assert cfg.early_stopping_patience == 12
+    assert cfg.early_stopping_patience == 0
     assert cfg.amp_dtype == "bf16"
     assert cfg.discriminator.msd_scales == 3
     assert cfg.discriminator.stft_n_ffts == (128, 256, 512, 1024)
     assert cfg.loss.adv_weight == 1.0
     assert cfg.loss.fm_weight == 2.0
 
-    t_args = parse_train_args(["--stage", "b", "--train-manifest", "train.json"])
+    t_args = parse_train_args(
+        [
+            "--stage",
+            "b",
+            "--train-manifest",
+            "train.json",
+            "--max-steps",
+            "20000",
+            "--early-stopping-patience",
+            "0",
+            "--batch-size",
+            "32",
+            "--lr",
+            "1e-4",
+            "--amp-dtype",
+            "fp32",
+            "--no-wandb",
+        ]
+    )
     assert t_args.stage == "b"
     assert t_args.config == Path("configs/training/stage_b_adversarial.yaml")
+    overridden = _apply_cli_overrides(cfg, t_args)
+    assert overridden.max_steps == 20000
+    assert overridden.early_stopping_patience == 0
+    assert overridden.batch_size == 32
+    assert overridden.lr_g == pytest.approx(1e-4)
+    assert overridden.lr_d == pytest.approx(1e-4)
+    assert overridden.amp_dtype == "fp32"
+    assert overridden.wandb_enabled is False
 
     e_args = parse_eval_args(["--checkpoint", "ckpt.pt", "--manifest", "test.json"])
     assert e_args.checkpoint == Path("ckpt.pt")

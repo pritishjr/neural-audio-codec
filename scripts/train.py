@@ -1,6 +1,8 @@
 import argparse
 import os
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 from rvq_codec.data.dataset import DataConfig, SpeechCodecDataset, create_dataloader
 from rvq_codec.training.stage_b import StageBConfig, StageBTrainer, build_discriminator
@@ -64,10 +66,49 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Optional checkpoint path to resume training from.",
     )
+    parser.add_argument("--max-steps", type=int, default=None, help="Override max_steps.")
+    parser.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        default=None,
+        help="Override early_stopping_patience (0 disables early stopping).",
+    )
+    parser.add_argument("--batch-size", type=int, default=None, help="Override batch_size.")
+    parser.add_argument(
+        "--lr", type=float, default=None, help="Override learning rate (lr/lr_g/lr_d)."
+    )
+    parser.add_argument(
+        "--amp-dtype",
+        choices=("fp32", "bf16"),
+        default=None,
+        help="Override amp_dtype (fp32 or bf16).",
+    )
+    parser.add_argument("--no-wandb", action="store_true", help="Disable W&B logging.")
     args = parser.parse_args(argv)
     if args.config is None:
         args.config = DEFAULT_CONFIGS[args.stage]
     return args
+
+
+def _apply_cli_overrides[T: (StageAConfig, StageBConfig)](cfg: T, args: argparse.Namespace) -> T:
+    updates: dict[str, Any] = {}
+    if args.max_steps is not None:
+        updates["max_steps"] = args.max_steps
+    if args.early_stopping_patience is not None:
+        updates["early_stopping_patience"] = args.early_stopping_patience
+    if args.batch_size is not None:
+        updates["batch_size"] = args.batch_size
+    if args.amp_dtype is not None:
+        updates["amp_dtype"] = args.amp_dtype
+    if args.no_wandb:
+        updates["wandb_enabled"] = False
+    if args.lr is not None:
+        if isinstance(cfg, StageAConfig):
+            updates["lr"] = args.lr
+        else:
+            updates["lr_g"] = args.lr
+            updates["lr_d"] = args.lr
+    return replace(cfg, **updates) if updates else cfg
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -77,7 +118,7 @@ def main(argv: list[str] | None = None) -> None:
     pin_memory = device.type == "cuda"
 
     if args.stage == "a":
-        train_cfg_a = load_config(args.config, StageAConfig)
+        train_cfg_a = _apply_cli_overrides(load_config(args.config, StageAConfig), args)
         seed_everything(train_cfg_a.seed)
         train_ds = SpeechCodecDataset(
             args.train_manifest, data_cfg, is_train=True, seed=train_cfg_a.seed
@@ -116,7 +157,7 @@ def main(argv: list[str] | None = None) -> None:
         trainer_a.fit(train_loader, val_loader=val_loader)
         return
 
-    train_cfg_b = load_config(args.config, StageBConfig)
+    train_cfg_b = _apply_cli_overrides(load_config(args.config, StageBConfig), args)
     seed_everything(train_cfg_b.seed)
     train_ds = SpeechCodecDataset(
         args.train_manifest, data_cfg, is_train=True, seed=train_cfg_b.seed
@@ -132,9 +173,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     val_loader = (
         create_dataloader(
-            SpeechCodecDataset(
-                args.val_manifest, data_cfg, is_train=False, seed=train_cfg_b.seed
-            ),
+            SpeechCodecDataset(args.val_manifest, data_cfg, is_train=False, seed=train_cfg_b.seed),
             batch_size=train_cfg_b.batch_size,
             shuffle=False,
             seed=train_cfg_b.seed,
