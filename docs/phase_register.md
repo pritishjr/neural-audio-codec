@@ -8,7 +8,7 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P1 | Quantizer Core | Done | 2026-11-30 05:45 +0530 | `cbdd5ff..a4e43c6` |
 | P2 | Causal Encoder, Decoder, Codec & RF | Done | 2026-11-30 06:16 +0530 | `6b30595..cc27a51` |
 | P3 | Data Pipeline (LibriSpeech 16 kHz) | Done | 2026-11-30 06:20 +0530 | `3c8196b..d105b1f` |
-| P4 | Stage A Training (Reconstruction) | Done (code & CPU gates) | 2026-11-30 13:42 +0530 | `ce37db5..8ac2de3` |
+| P4 | Stage A Training (Reconstruction) | Done | 2026-12-01 18:36 +0530 | `ce37db5..8ac2de3`, `0c73aec..3c3e311` |
 | P5–P12 | Remaining phases | Pending | — | — |
 
 ---
@@ -60,6 +60,7 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Implemented `src/rvq_codec/data/manifest.py` (deterministic `.flac`/`.wav` scanner enforcing 16 kHz mono, JSON manifests, and `verify_speaker_disjoint`), `src/rvq_codec/data/transforms.py` (`load_mono_16k`, `trim_silence`, `normalize_loudness`, `crop_with_context` with leading-context `loss_mask`, seeded `apply_augmentation`), and `src/rvq_codec/data/dataset.py` (`DataConfig`, `SpeechCodecDataset` with per-item seeded RNG, `create_dataloader`).
   - Added `tests/unit/test_data_pipeline.py` (`5` tests covering YAML loading, FLAC speaker-disjoint manifests + leakage/format rejection, `(B, 1, T_ctx + T_scored)` + `loss_mask` shapes, and bit-identical seeded DataLoader runs).
 - **Gate:** `make lint` (`ruff` + `mypy`, 27 files, 0 issues), `make test` (`45/45` in `3.59s`).
+- **Real-Corpus Verification (`2026-12-01 04:25 +0530`):** Generated speaker-disjoint manifests under `data/manifests/` from `data/LibriSpeech/`: `train` (`28,539` files, `251` speakers, `100.59 h`), `val` (`2,703` files, `40` speakers, `5.39 h`), `test` (`2,620` files, `40` speakers, `5.40 h`) — all verified 16 kHz mono with zero speaker overlap.
 
 ---
 
@@ -71,4 +72,5 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `src/rvq_codec/losses/commitment.py` (`CommitmentLoss` scalar wrapper).
   - Implemented `src/rvq_codec/training/quantizer_dropout.py`, `checkpoint.py` (atomic save/load embedding config), and `trainer.py` (`StageAConfig`, `ModelConfig`, `LossConfig`, `StageATrainer` with quantizer dropout, JSONL + optional `wandb` logging, rolling per-stage utilization, and residual-norm validation), plus `configs/training/stage_a_reconstruction.yaml`.
   - Updated `src/rvq_codec/models/codec.py` (4-tuple `(x_hat, codes, aux_loss, stats)` + `ema_decay`/`dead_code_patience` args), converted `scripts/train.py` into a thin Stage A CLI wrapper, updated `tests/unit/{test_codec,test_causal_streaming}.py`, and added `tests/unit/test_stage_a_training.py` (`5` tests).
-- **Gate:** `make lint` (`ruff` + `mypy`, 32 files, 0 issues), `make test` (`50/50` in `15.38s`: identical-waveform loss `< 1e-7`, finite forward/backward on silence, masked-context invariance, checkpoint config round-trip, 2 s `hop=320` clip overfit achieving `loss_l1 < 0.1`, `94–100%` rolling utilization on every stage, and monotonic stage residual norm decrease). Full multi-epoch LibriSpeech Stage A training + real-speech listening check pending dataset download on MPS/GPU.
+- **Gate:** `make lint` (`ruff` + `mypy`, 32 files, 0 issues), `make test` (`50/50`: identical-waveform loss `< 1e-7`, finite forward/backward on silence, masked-context invariance, checkpoint config round-trip, 2 s `hop=320` clip overfit achieving `loss_l1 < 0.1`, `94–100%` rolling utilization on every stage, and monotonic stage residual norm decrease).
+- **Real-Corpus Stage A Run (`2026-12-01 18:36 +0530`):** Completed `20,000` steps (`91` epochs) on LibriSpeech `train-clean-100` (`bs=128`, `lr=6e-4`, H100 CUDA 12.4, W&B tracked); `checkpoints/stage_a/latest.pt` (`step_0020000.pt`) achieved best validation `loss_recon=1.1861` (`stft=1.1438`, `l1=0.0423`, `commit=0.0455`), rolling codebook utilization **`98.8%–99.9%`** across all 8 stages (`>= 50%` gate passed), and strictly monotonic residual norms (`3.557 → 0.168`, `21×` drop).
