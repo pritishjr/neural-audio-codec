@@ -38,6 +38,11 @@ def test_stage_a_yaml_config_loads_strictly() -> None:
     cfg = load_config(Path("configs/training/stage_a_reconstruction.yaml"), StageAConfig)
     assert cfg.batch_size == 128
     assert cfg.lr == pytest.approx(6e-4)
+    assert cfg.min_lr == pytest.approx(3e-5)
+    assert cfg.warmup_steps == 500
+    assert cfg.early_stopping_patience == 10
+    assert cfg.early_stopping_min_delta == pytest.approx(1e-3)
+    assert cfg.amp_dtype == "bf16"
     assert cfg.max_steps == 20000
     assert cfg.val_every == 500
     assert cfg.checkpoint_every == 2500
@@ -138,8 +143,8 @@ def test_trainer_resume_validate_zero_stages_and_cli_flags(tmp_path: Path) -> No
     cfg = StageAConfig(
         max_steps=3,
         log_every=0,
-        val_every=0,
-        checkpoint_every=0,
+        val_every=2,
+        checkpoint_every=2,
         checkpoint_dir=str(tmp_path / "ckpts"),
         log_file=None,
         model=ModelConfig(
@@ -154,19 +159,22 @@ def test_trainer_resume_validate_zero_stages_and_cli_flags(tmp_path: Path) -> No
     )
     batch = [{"waveform": torch.randn(2, 1, 256)}]
     t1 = StageATrainer(build_codec(cfg.model), cfg, device="cpu")
-    t1.fit(batch)
+    t1.fit(batch, val_loader=batch)
     assert t1.step == 3
+    ckpt_files = sorted(p.name for p in (tmp_path / "ckpts").glob("*.pt"))
+    assert ckpt_files == ["best.pt", "latest.pt"]
     ckpt = tmp_path / "ckpts" / "latest.pt"
-    assert ckpt.is_file()
 
     cfg2 = StageAConfig(**{**cfg.__dict__, "max_steps": 5})
     t2 = StageATrainer(build_codec(cfg2.model), cfg2, device="cpu")
     t2.resume(ckpt)
     assert t2.step == 3
     assert t2.epoch == t1.epoch
-    history = t2.fit(batch)
+    assert t2.best_val_loss == pytest.approx(t1.best_val_loss)
+    history = t2.fit(batch, val_loader=batch)
     assert len(history) == 2
     assert t2.step == 5
+    assert sorted(p.name for p in (tmp_path / "ckpts").glob("*.pt")) == ["best.pt", "latest.pt"]
 
     with pytest.raises(ValueError, match="num_active_stages"):
         t2.validate(batch, num_active_stages=0)
@@ -198,6 +206,52 @@ def test_trainer_resume_validate_zero_stages_and_cli_flags(tmp_path: Path) -> No
     t3.fit(masked_batch, val_loader=masked_batch)
     assert finished is True
     assert any("val/audio_1_orig" in entry and "val/audio_2_recon" in entry for entry in logged)
+
+
+def test_stage_a_lr_schedule_early_stopping_and_nan_guard(tmp_path: Path) -> None:
+    cfg = StageAConfig(
+        lr=1e-3,
+        min_lr=1e-4,
+        warmup_steps=2,
+        max_steps=10,
+        val_every=1,
+        checkpoint_every=0,
+        log_every=0,
+        early_stopping_patience=2,
+        early_stopping_min_delta=1e9,  # Force non-improvement after step 1.
+        max_non_finite_steps=2,
+        checkpoint_dir=str(tmp_path / "es_ckpts"),
+        log_file=None,
+        model=ModelConfig(
+            channels=8,
+            latent_dim=16,
+            strides=(2, 4),
+            dilations=(1,),
+            num_stages=2,
+            num_embeddings=16,
+        ),
+        loss=LossConfig(n_ffts=(64, 128), hop_lengths=(16, 32), win_lengths=(64, 128)),
+    )
+    batch = [{"waveform": torch.randn(2, 1, 256)}]
+    trainer = StageATrainer(build_codec(cfg.model), cfg, device="cpu")
+    history = trainer.fit(batch, val_loader=batch)
+    # Step 1 sets best; steps 2 and 3 fail to beat min_delta -> early stop at step 3.
+    assert trainer.stopped_early is True
+    assert trainer.step == 3
+    assert len(history) == 3
+    # Step 1 uses 0.5x warmup, step 2 peaks at 1.0x, step 3 enters cosine decay.
+    assert history[0]["lr"] == pytest.approx(5e-4)
+    assert history[1]["lr"] == pytest.approx(1e-3)
+    assert history[2]["lr"] < 1e-3
+
+    # Non-finite input must not corrupt weights and must abort at max_non_finite_steps=2.
+    before = [p.detach().clone() for p in trainer.model.parameters()]
+    nan_wave = torch.full((2, 1, 256), float("nan"))
+    trainer.train_step(nan_wave)
+    for p0, p1 in zip(before, trainer.model.parameters(), strict=True):
+        assert torch.equal(p0, p1.detach())
+    with pytest.raises(RuntimeError, match="consecutive non-finite"):
+        trainer.train_step(nan_wave)
 
 
 def test_single_clip_overfit_utilization_and_monotonic_residual_norm(tmp_path: Path) -> None:
@@ -260,4 +314,4 @@ def test_single_clip_overfit_utilization_and_monotonic_residual_norm(tmp_path: P
     assert len(log_lines) >= 2
     parsed = json.loads(log_lines[-1])
     assert "stage_utilization" in parsed and "stage_residual_norm" in parsed
-    assert (tmp_path / "ckpts" / "latest.pt").is_file()
+    assert sorted(p.name for p in (tmp_path / "ckpts").glob("*.pt")) == ["best.pt", "latest.pt"]
