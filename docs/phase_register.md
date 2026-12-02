@@ -9,7 +9,8 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P2 | Causal Encoder, Decoder, Codec & RF | Done | 2026-11-30 06:16 +0530 | `6b30595..cc27a51` |
 | P3 | Data Pipeline (LibriSpeech 16 kHz) | Done | 2026-11-30 06:20 +0530 | `3c8196b..d105b1f` |
 | P4 | Stage A Training (Reconstruction) | Done | 2026-12-01 18:36 +0530 | `ce37db5..8ac2de3`, `0c73aec..3c3e311` |
-| P5–P12 | Remaining phases | Pending | — | — |
+| P5 | Stage B Training (Adversarial) & Eval | In Progress (code & CPU gates done; Stage B H100 run ready) | 2026-12-02 06:15 +0530 | `375e941..c34b39b` |
+| P6–P12 | Remaining phases | Pending | — | — |
 
 ---
 
@@ -74,3 +75,14 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Updated `src/rvq_codec/models/codec.py` (4-tuple `(x_hat, codes, aux_loss, stats)` + `ema_decay`/`dead_code_patience` args), converted `scripts/train.py` into a thin Stage A CLI wrapper, updated `tests/unit/{test_codec,test_causal_streaming}.py`, and added `tests/unit/test_stage_a_training.py` (`5` tests).
 - **Gate:** `make lint` (`ruff` + `mypy`, 32 files, 0 issues), `make test` (`50/50`: identical-waveform loss `< 1e-7`, finite forward/backward on silence, masked-context invariance, checkpoint config round-trip, 2 s `hop=320` clip overfit achieving `loss_l1 < 0.1`, `94–100%` rolling utilization on every stage, and monotonic stage residual norm decrease).
 - **Real-Corpus Stage A Run (`2026-12-01 18:36 +0530`):** Completed `20,000` steps (`91` epochs) on LibriSpeech `train-clean-100` (`bs=128`, `lr=6e-4`, H100 CUDA 12.4, W&B tracked); `checkpoints/stage_a/latest.pt` (`step_0020000.pt`) achieved best validation `loss_recon=1.1861` (`stft=1.1438`, `l1=0.0423`, `commit=0.0455`), rolling codebook utilization **`98.8%–99.9%`** across all 8 stages (`>= 50%` gate passed), and strictly monotonic residual norms (`3.557 → 0.168`, `21×` drop).
+
+---
+
+## P5 — Stage B Training (Adversarial) & Evaluation
+- **Code & CPU Gates (`2026-12-02 06:15 +0530`):**
+  - Replaced legacy `NonCausalDiscriminator` in `src/rvq_codec/models/discriminator.py` with `CodecDiscriminator` (`MultiScaleDiscriminator` 3-scale patch MSD + `MultiScaleSTFTDiscriminator` 4-resolution 2D complex-STFT-D, `7.51M` params).
+  - Extended `src/rvq_codec/losses/adversarial.py` with `multi_disc_hinge_loss`, `multi_gen_hinge_loss`, and `multi_feature_matching_loss`.
+  - Added `src/rvq_codec/evaluation/{metrics,evaluate}.py` (`WB-PESQ`, `STOI`, log-mel distance, stage sweep `1..N`, WAV sample export) and `scripts/evaluate.py`.
+  - Added `src/rvq_codec/training/common.py` (shared warmup+cosine LR scheduler, `EarlyStoppingTracker`, CUDA TF32/cuDNN + `bf16` AMP helper, metrics/audio logging) and `src/rvq_codec/training/stage_b.py` (`StageBConfig`, `StageBTrainer` with Stage A weight init, masked leading-context discriminator slicing, `best.pt`+`latest.pt` cap, NaN guard, W&B audio logging), upgraded `StageATrainer` to the same production training cycle, added fp32 guards to `VQLayer`/`CodebookEMA`/`STFTLOSS`/`STFTDiscriminator`, updated `configs/training/stage_{a_reconstruction,b_adversarial}.yaml`, added `--stage {a,b}` in `scripts/train.py`, and added `tests/unit/test_stage_b_and_eval.py`.
+  - **Checks:** `make lint` (38 files, 0 issues), `pytest -k "not single_clip_overfit"` (`55/55`), H100 Stage B `bf16` probe (`bs=64`, `peak_reserved=42.20 GB`, `1.04 step/s` steady state).
+  - **Stage A `test-clean` Baseline (`50` utterances):** `0.5 kbps` (`1` stage) `PESQ 1.50 / STOI 0.827`, `1.0 kbps` (`2`) `PESQ 2.04 / STOI 0.894`, `2.0 kbps` (`4`) `PESQ 2.28 / STOI 0.920`, `4.0 kbps` (`8`) `PESQ 2.32 / STOI 0.923`. Ready for full Stage B adversarial H100 run.
