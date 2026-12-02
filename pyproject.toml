@@ -7,7 +7,7 @@ name = "rvq-codec"
 version = "0.1.0"
 description = "Stream-VQ: real-time causal RVQ neural speech codec"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.14"
 dependencies = [
     "numpy>=2.0.0",
     "onnxruntime>=1.20.0",
@@ -16,8 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 train = [
-    "torch>=2.5.0",
-    "torchaudio>=2.5.0",
+    "torch>=2.5.0,<2.7.0",
+    "torchaudio>=2.5.0,<2.7.0",
     "soundfile>=0.13.0",
     "pyyaml>=6.0.0",
     "wandb>=0.19.0",
@@ -55,3 +55,17 @@ explicit_package_bases = true
 check_untyped_defs = true
 warn_unused_ignores = true
 ignore_missing_imports = true
+
+# Pin Linux PyTorch/torchaudio wheels to CUDA 12.4 to match host NVIDIA driver 550.x.
+[[tool.uv.index]]
+name = "pytorch-cu124"
+url = "https://download.pytorch.org/whl/cu124"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'linux'" },
+]
+torchaudio = [
+    { index = "pytorch-cu124", marker = "sys_platform == 'linux'" },
+]
