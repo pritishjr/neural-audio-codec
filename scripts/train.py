@@ -1,8 +1,9 @@
 import argparse
+import os
 from pathlib import Path
 
 from rvq_codec.data.dataset import DataConfig, SpeechCodecDataset, create_dataloader
-from rvq_codec.training.trainer import StageAConfig, StageATrainer, build_codec
+from rvq_codec.training.trainer import StageAConfig, StageATrainer, build_codec, resolve_device
 from rvq_codec.utils.config import load_config
 from rvq_codec.utils.seed import seed_everything
 
@@ -39,6 +40,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override device (cpu, mps, cuda).",
     )
+    parser.add_argument(
+        "--num-workers",
+        type=int,
+        default=min(16, os.cpu_count() or 1),
+        help="DataLoader worker processes (default: min(16, cpu_count)).",
+    )
+    parser.add_argument(
+        "--resume",
+        type=Path,
+        default=None,
+        help="Optional checkpoint path to resume Stage A training from.",
+    )
     return parser.parse_args(argv)
 
 
@@ -48,6 +61,9 @@ def main(argv: list[str] | None = None) -> None:
     data_cfg = load_config(args.data_config, DataConfig)
 
     seed_everything(train_cfg.seed)
+    device = resolve_device(args.device)
+    pin_memory = device.type == "cuda"
+
     train_ds = SpeechCodecDataset(
         args.train_manifest, data_cfg, is_train=True, seed=train_cfg.seed
     )
@@ -56,7 +72,9 @@ def main(argv: list[str] | None = None) -> None:
         batch_size=train_cfg.batch_size,
         shuffle=True,
         seed=train_cfg.seed,
+        num_workers=args.num_workers,
         drop_last=len(train_ds) >= train_cfg.batch_size,
+        pin_memory=pin_memory,
     )
 
     val_loader = None
@@ -69,10 +87,14 @@ def main(argv: list[str] | None = None) -> None:
             batch_size=train_cfg.batch_size,
             shuffle=False,
             seed=train_cfg.seed,
+            num_workers=args.num_workers,
+            pin_memory=pin_memory,
         )
 
     codec = build_codec(train_cfg.model)
-    trainer = StageATrainer(codec, train_cfg, device=args.device)
+    trainer = StageATrainer(codec, train_cfg, device=device, sample_rate=data_cfg.sample_rate)
+    if args.resume is not None:
+        trainer.resume(args.resume)
     trainer.fit(train_loader, val_loader=val_loader)
 
 

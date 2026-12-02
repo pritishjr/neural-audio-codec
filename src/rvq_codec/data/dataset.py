@@ -129,6 +129,7 @@ def create_dataloader(
     seed: int = 0,
     num_workers: int = 0,
     drop_last: bool = False,
+    pin_memory: bool = False,
 ) -> DataLoader[dict[str, torch.Tensor]]:
     gen = torch.Generator()
     gen.manual_seed(seed)
@@ -138,5 +139,6 @@ def create_dataloader(
         shuffle=shuffle,
         num_workers=num_workers,
         drop_last=drop_last,
+        pin_memory=pin_memory,
         generator=gen,
     )
