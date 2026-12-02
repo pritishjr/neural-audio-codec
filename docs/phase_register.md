@@ -9,8 +9,9 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P2 | Causal Encoder, Decoder, Codec & RF | Done | 2026-11-30 06:16 +0530 | `6b30595..cc27a51` |
 | P3 | Data Pipeline (LibriSpeech 16 kHz) | Done | 2026-11-30 06:20 +0530 | `3c8196b..d105b1f` |
 | P4 | Stage A Training (Reconstruction) | Done | 2026-12-01 18:36 +0530 | `ce37db5..8ac2de3`, `0c73aec..3c3e311` |
-| P5 | Stage B Training (Adversarial) & Eval | In Progress (code & CPU gates done; Stage B H100 run ready) | 2026-12-02 06:15 +0530 | `375e941..c34b39b` |
-| P6–P12 | Remaining phases | Pending | — | — |
+| P5 | Stage B Training (Adversarial) & Eval | In Progress (code & CPU gates done; Stage B H100 run in progress) | 2026-12-02 06:15 +0530 | `375e941..c34b39b` |
+| P6 | Streaming Wrapper & Equivalence | Done (re-run gate on Stage B ckpt after P5) | 2026-12-03 00:40 +0530 | `25c6e16..e6e86ea` |
+| P7–P12 | Remaining phases | Pending | — | — |
 
 ---
 
@@ -86,3 +87,11 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `src/rvq_codec/training/common.py` (shared warmup+cosine LR scheduler, `EarlyStoppingTracker`, CUDA TF32/cuDNN + `bf16` AMP helper, metrics/audio logging) and `src/rvq_codec/training/stage_b.py` (`StageBConfig`, `StageBTrainer` with Stage A weight init, masked leading-context discriminator slicing, `best.pt`+`latest.pt` cap, NaN guard, W&B audio logging), upgraded `StageATrainer` to the same production training cycle, added fp32 guards to `VQLayer`/`CodebookEMA`/`STFTLOSS`/`STFTDiscriminator`, updated `configs/training/stage_{a_reconstruction,b_adversarial}.yaml`, added `--stage {a,b}` in `scripts/train.py`, and added `tests/unit/test_stage_b_and_eval.py`.
   - **Checks:** `make lint` (38 files, 0 issues), `pytest -k "not single_clip_overfit"` (`55/55`), H100 Stage B `bf16` probe (`bs=64`, `peak_reserved=42.20 GB`, `1.04 step/s` steady state).
   - **Stage A `test-clean` Baseline (`50` utterances):** `0.5 kbps` (`1` stage) `PESQ 1.50 / STOI 0.827`, `1.0 kbps` (`2`) `PESQ 2.04 / STOI 0.894`, `2.0 kbps` (`4`) `PESQ 2.28 / STOI 0.920`, `4.0 kbps` (`8`) `PESQ 2.32 / STOI 0.923`. Ready for full Stage B adversarial H100 run.
+
+---
+
+## P6 — Streaming Wrapper & Equivalence
+- **Completed (`2026-12-03 00:40 +0530`, CPU-only; Stage B ckpt re-run pending P5 completion):**
+  - Added `src/rvq_codec/streaming/streaming_wrapper.py` (`StreamingCodecWrapper`: hop-aligned input buffering, flat encoder/decoder state management, `encode_chunk`/`decode_chunk`/`process_chunk`/`flush`/`stream_utterance`, and `state_metadata()` matching P7's `manifest.json` schema with zero layer math).
+  - Added permanent CI regression suite `tests/unit/test_streaming_equivalence.py`: validates `manifest.json` state shapes, `20` utterances × chunk sizes `{320, 640, 960}` (`max abs diff < 1e-5`, bit-identical `codes`) on default untrained `Codec` and trained checkpoints (with real LibriSpeech `test-clean` speech when present), plus irregular buffering, `flush()`, and VBR `{1, 4, 8}` stages.
+- **Gate:** `make lint` (`ruff` + `mypy`, 39 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/unit/test_streaming_equivalence.py` (`6 passed, 1 skipped` — untrained + `checkpoints/stage_a/latest.pt` passed; `checkpoints/stage_b/latest.pt` auto-enabled once Stage B writes it).
