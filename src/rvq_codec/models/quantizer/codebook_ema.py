@@ -47,7 +47,7 @@ class CodebookEMA(nn.Module):
 
     @torch.no_grad()
     def init_from_data(self, z_flat: torch.Tensor, codebook: torch.Tensor) -> None:
-        if bool(self.initialized.item()) or z_flat.size(0) == 0:
+        if bool(self.initialized.item()) or z_flat.size(0) == 0 or not torch.isfinite(z_flat).all():
             return
         samples = self._sample_inputs(z_flat, self.num_embeddings).to(codebook.dtype)
         codebook.copy_(samples)
@@ -65,6 +65,8 @@ class CodebookEMA(nn.Module):
         apply_ema: bool,
     ) -> None:
         """Update EMA statistics (if apply_ema) and revive codes unused past patience."""
+        if not torch.isfinite(z_flat).all():
+            return
         one_hot = F.one_hot(indices, num_classes=self.num_embeddings).to(z_flat.dtype)
         batch_counts = one_hot.sum(dim=0)
 

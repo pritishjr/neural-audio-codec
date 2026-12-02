@@ -57,10 +57,11 @@ class ResidualVQ(nn.Module):
         else:
             active = num_active_stages
 
-        residual = z
-        z_q_acc = torch.zeros_like(z)
+        z_fp32 = z.float()
+        residual = z_fp32
+        z_q_acc = torch.zeros_like(z_fp32)
         all_codes: list[torch.Tensor] = []
-        total_aux_loss = z.new_zeros(())
+        total_aux_loss = z_fp32.new_zeros(())
         stage_utilization: list[float] = []
         stage_residual_norm: list[float] = []
 
@@ -76,7 +77,7 @@ class ResidualVQ(nn.Module):
             stage_utilization.append(util_i)
             stage_residual_norm.append(float(residual.detach().norm(dim=-1).mean().item()))
 
-        z_q = z_q_acc + (z - z.detach())
+        z_q = z_q_acc + (z_fp32 - z_fp32.detach())
         codes = torch.stack(all_codes, dim=-1)
         stats = {
             "stage_utilization": stage_utilization,

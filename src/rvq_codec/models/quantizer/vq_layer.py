@@ -56,39 +56,42 @@ class VQLayer(nn.Module):
         z: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
         """Quantize z of shape (B, T, D) -> (z_q, codes, aux_loss, utilization)."""
-        batch_size, time_steps, dim = z.shape
-        z_flat = z.reshape(-1, dim)
+        # Keep codebook distances, EMA updates, and MSE losses in fp32 even under bf16 autocast.
+        with torch.amp.autocast(device_type=z.device.type, enabled=False):
+            z_fp32 = z.float()
+            batch_size, time_steps, dim = z_fp32.shape
+            z_flat = z_fp32.reshape(-1, dim)
 
-        if self.training and self.data_init and not bool(self.ema.initialized.item()):
-            self.ema.init_from_data(z_flat, self.codebook.data)
+            if self.training and self.data_init and not bool(self.ema.initialized.item()):
+                self.ema.init_from_data(z_flat, self.codebook.data)
 
-        with torch.no_grad():
-            z_sq = torch.sum(z_flat**2, dim=1, keepdim=True)
-            c_sq = torch.sum(self.codebook**2, dim=1).unsqueeze(0)
-            distances = z_sq - 2.0 * torch.matmul(z_flat, self.codebook.t()) + c_sq
-            k_star = torch.argmin(distances, dim=1)
+            with torch.no_grad():
+                z_sq = torch.sum(z_flat**2, dim=1, keepdim=True)
+                c_sq = torch.sum(self.codebook**2, dim=1).unsqueeze(0)
+                distances = z_sq - 2.0 * torch.matmul(z_flat, self.codebook.t()) + c_sq
+                k_star = torch.argmin(distances, dim=1)
 
-            if self.training:
-                self.ema.update(
-                    z_flat,
-                    k_star,
-                    self.codebook.data,
-                    apply_ema=(self.update_mode == "ema"),
-                )
+                if self.training:
+                    self.ema.update(
+                        z_flat,
+                        k_star,
+                        self.codebook.data,
+                        apply_ema=(self.update_mode == "ema"),
+                    )
 
-        # Gather after EMA/revival so returned z_q matches codebook[codes] bit-identically.
-        z_q_raw = self.codebook[k_star].view(batch_size, time_steps, dim)
+            # Gather after EMA/revival so returned z_q matches codebook[codes] bit-identically.
+            z_q_raw = self.codebook[k_star].view(batch_size, time_steps, dim)
 
-        commitment_loss = F.mse_loss(z, z_q_raw.detach())
-        if self.update_mode == "gradient":
-            codebook_loss = F.mse_loss(z_q_raw, z.detach())
-            aux_loss = codebook_loss + self.commitment_cost * commitment_loss
-        else:
-            aux_loss = self.commitment_cost * commitment_loss
+            commitment_loss = F.mse_loss(z_fp32, z_q_raw.detach())
+            if self.update_mode == "gradient":
+                codebook_loss = F.mse_loss(z_q_raw, z_fp32.detach())
+                aux_loss = codebook_loss + self.commitment_cost * commitment_loss
+            else:
+                aux_loss = self.commitment_cost * commitment_loss
 
-        # z - z.detach() is exact 0.0 in forward (preserves torch.equal) and 1x STE in backward,
-        # while z_q_raw.detach() blocks decoder reconstruction loss from flowing into codebook.
-        z_q = z_q_raw.detach() + (z - z.detach())
-        codes = k_star.view(batch_size, time_steps)
-        utilization = float(codes.unique().numel()) / self.num_embeddings
-        return z_q, codes, aux_loss, utilization
+            # z - z.detach() is exact 0.0 in forward (preserves torch.equal) and 1x STE in backward,
+            # while z_q_raw.detach() blocks decoder reconstruction loss from flowing into codebook.
+            z_q = z_q_raw.detach() + (z_fp32 - z_fp32.detach())
+            codes = k_star.view(batch_size, time_steps)
+            utilization = float(codes.unique().numel()) / self.num_embeddings
+            return z_q, codes, aux_loss, utilization

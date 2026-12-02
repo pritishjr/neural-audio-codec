@@ -63,17 +63,19 @@ class STFTLOSS(nn.Module):
         )
 
     def forward(self, x: torch.Tensor, x_hat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        x = x.reshape(-1, x.shape[-1])
-        x_hat = x_hat.reshape(-1, x_hat.shape[-1])
+        with torch.amp.autocast(device_type=x.device.type, enabled=False):
+            x = x.float().reshape(-1, x.shape[-1])
+            x_hat = x_hat.float().reshape(-1, x_hat.shape[-1])
 
-        mag_x = torch.sqrt(self.spectrogram(x).clamp(min=0.0) + 1e-12)
-        mag_xhat = torch.sqrt(self.spectrogram(x_hat).clamp(min=0.0) + 1e-12)
+            mag_x = torch.sqrt(self.spectrogram(x).clamp(min=0.0) + 1e-12)
+            mag_xhat = torch.sqrt(self.spectrogram(x_hat).clamp(min=0.0) + 1e-12)
 
-        spectral_loss = (
-            torch.linalg.matrix_norm(mag_x - mag_xhat) / (torch.linalg.matrix_norm(mag_x) + 1e-7)
-        ).mean()
-        log_mag_loss = F.l1_loss(torch.log(mag_x), torch.log(mag_xhat))
-        return spectral_loss, log_mag_loss
+            spectral_loss = (
+                torch.linalg.matrix_norm(mag_x - mag_xhat)
+                / (torch.linalg.matrix_norm(mag_x) + 1e-7)
+            ).mean()
+            log_mag_loss = F.l1_loss(torch.log(mag_x), torch.log(mag_xhat))
+            return spectral_loss, log_mag_loss
 
 
 class MultiScaleSTFT(nn.Module):
