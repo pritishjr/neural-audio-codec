@@ -11,7 +11,7 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P4 | Stage A Training (Reconstruction) | Done | 2026-12-01 18:36 +0530 | `ce37db5..8ac2de3`, `0c73aec..3c3e311` |
 | P5 | Stage B Training (Adversarial) & Eval | In Progress (code & CPU gates done; Stage B H100 run in progress) | 2026-12-02 06:15 +0530 | `375e941..c34b39b` |
 | P6 | Streaming Wrapper & Equivalence | Done (re-run gate on Stage B ckpt after P5) | 2026-12-03 00:40 +0530 | `25c6e16..e6e86ea` |
-| P7 | ONNX Export & Int8 Optimization | Pending | — | — |
+| P7 | ONNX Export & Int8 Optimization | Done (re-export & Apple Silicon RTF after final Stage B) | 2026-12-03 03:59 +0530 | `9655cb7..6be5b19` |
 | P8 | Runtime Bitstream & UDP Transport | Done | 2026-12-03 00:56 +0530 | `d16adc0..6b2a905` |
 | P9 | Jitter Buffer & PLC | Done | 2026-12-03 02:11 +0530 | `8d7de1a..cd811da` |
 | P10–P12 | Remaining phases | Pending | — | — |
@@ -89,7 +89,8 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `src/rvq_codec/evaluation/{metrics,evaluate}.py` (`WB-PESQ`, `STOI`, log-mel distance, stage sweep `1..N`, WAV sample export) and `scripts/evaluate.py`.
   - Added `src/rvq_codec/training/common.py` (shared warmup+cosine LR scheduler, `EarlyStoppingTracker`, CUDA TF32/cuDNN + `bf16` AMP helper, metrics/audio logging) and `src/rvq_codec/training/stage_b.py` (`StageBConfig`, `StageBTrainer` with Stage A weight init, masked leading-context discriminator slicing, `best.pt`+`latest.pt` cap, NaN guard, W&B audio logging), upgraded `StageATrainer` to the same production training cycle, added fp32 guards to `VQLayer`/`CodebookEMA`/`STFTLOSS`/`STFTDiscriminator`, updated `configs/training/stage_{a_reconstruction,b_adversarial}.yaml`, added `--stage {a,b}` in `scripts/train.py`, and added `tests/unit/test_stage_b_and_eval.py`.
   - **Checks:** `make lint` (38 files, 0 issues), `pytest -k "not single_clip_overfit"` (`55/55`), H100 Stage B `bf16` probe (`bs=64`, `peak_reserved=42.20 GB`, `1.04 step/s` steady state).
-  - **Stage A `test-clean` Baseline (`50` utterances):** `0.5 kbps` (`1` stage) `PESQ 1.50 / STOI 0.827`, `1.0 kbps` (`2`) `PESQ 2.04 / STOI 0.894`, `2.0 kbps` (`4`) `PESQ 2.28 / STOI 0.920`, `4.0 kbps` (`8`) `PESQ 2.32 / STOI 0.923`. Ready for full Stage B adversarial H100 run.
+  - **Stage A `test-clean` Baseline (`50` utterances):** `0.5 kbps` (`1` stage) `PESQ 1.50 / STOI 0.827`, `1.0 kbps` (`2`) `PESQ 2.04 / STOI 0.894`, `2.0 kbps` (`4`) `PESQ 2.28 / STOI 0.920`, `4.0 kbps` (`8`) `PESQ 2.32 / STOI 0.923`.
+  - **Stage B Initial Run (`2026-12-03 03:34 +0530`, `checkpoints/stage_b/latest.pt`, `step=7500`, epoch 17):** Trained block-causality (`torch.equal`) and no-waste gradient gates passed; rolling utilization `99.7%`. `50`-utterance `test-clean` eval at `4.0 kbps` (`8` stages): `PESQ 2.14 / STOI 0.887 / log-mel 0.538` (regressed vs. Stage A because `adv_weight=1.0` overpowered `stft_weight=1.0` + unnormalized `fm≈0.09`; quality gate `WB-PESQ ≥ 3.0, STOI ≥ 0.90` deferred to upcoming Stage A/B hyperparameter sweep). Listening samples saved to `checkpoints/stage_b/listening_samples/`.
 
 ---
 
@@ -98,6 +99,19 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `src/rvq_codec/streaming/streaming_wrapper.py` (`StreamingCodecWrapper`: hop-aligned input buffering, flat encoder/decoder state management, `encode_chunk`/`decode_chunk`/`process_chunk`/`flush`/`stream_utterance`, and `state_metadata()` matching P7's `manifest.json` schema with zero layer math).
   - Added permanent CI regression suite `tests/unit/test_streaming_equivalence.py`: validates `manifest.json` state shapes, `20` utterances × chunk sizes `{320, 640, 960}` (`max abs diff < 1e-5`, bit-identical `codes`) on default untrained `Codec` and trained checkpoints (with real LibriSpeech `test-clean` speech when present), plus irregular buffering, `flush()`, and VBR `{1, 4, 8}` stages.
 - **Gate:** `make lint` (`ruff` + `mypy`, 39 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/unit/test_streaming_equivalence.py` (`6 passed, 1 skipped` — untrained + `checkpoints/stage_a/latest.pt` passed; `checkpoints/stage_b/latest.pt` auto-enabled once Stage B writes it).
+
+---
+
+## P7 — ONNX Export & Int8 Optimization
+- **Completed (`2026-12-03 03:59 +0530`, verified on Stage A checkpoint; re-export & Apple Silicon M-series RTF check after final Stage B):**
+  - Added `src/rvq_codec/export/onnx_export.py` (`ExportConfig`, `strip_weight_norm`, `strip_and_verify_equivalence`, `export_codec_to_onnx`, `export_checkpoint_to_onnx`): folds `weight_norm` parametrizations (`leave_parametrized=True`), verifies `< 1e-5` pre/post-strip streaming equivalence, and exports `encoder_step.onnx`, `decoder_step.onnx`, `codebooks.npy` `(N, K, D)` float32, and `manifest.json`.
+  - Added `src/rvq_codec/export/quantize_weights.py` (`quantize_onnx_conv_weights`, `quantize_exported_dir`): dynamic `QUInt8` conv-weight quantization producing `encoder_step_int8.onnx` and `decoder_step_int8.onnx` while keeping codebooks float32.
+  - Added PyTorch-free `runtime/inference.py` (`ONNXCodecRuntime`: single-threaded ONNX Runtime CPU sessions, vectorized NumPy RVQ quantize/dequantize, `decode_latent_1d` PLC v2 adapter, `stream_waveform`, `benchmark_rtf`), `configs/export/onnx_int8.yaml`, `scripts/export.py`, and `tests/unit/test_onnx_export.py`.
+- **Gate (`checkpoints/stage_a/latest.pt` → `checkpoints/onnx_stage_a/`):**
+  - `make lint` (`ruff` + `mypy`, 53 files, 0 issues), `pytest tests/unit/test_onnx_export.py tests/unit/test_runtime_isolation.py` (`3/3`).
+  - FP32 ONNX + NumPy RVQ vs. PyTorch streaming: `max_abs_diff = 5.36e-7` (`< 1e-4` gate passed).
+  - Single-threaded Linux CPU RTF (`20 ms` frame): FP32 `encode 1.87 ms (RTF 0.094)`, `RVQ 0.33 ms`, `decode 2.38 ms (RTF 0.119)`, `total RTF 0.229`; INT8 `encode 1.94 ms (RTF 0.097)`, `decode 2.15 ms (RTF 0.108)`, `total RTF 0.215` (encoder shrunk `15 MB → 3.7 MB`, decoder `16 MB → 12 MB`, `codebooks.npy 4.1 MB`).
+  - INT8 vs. FP32 quality delta (`20` `test-clean` utts): `WB-PESQ 2.189 vs 2.313` (`Δ = -0.124`), `STOI 0.9251 vs 0.9252` (`Δ = -0.0001`).
 
 ---
 
