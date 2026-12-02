@@ -11,7 +11,9 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P4 | Stage A Training (Reconstruction) | Done | 2026-12-01 18:36 +0530 | `ce37db5..8ac2de3`, `0c73aec..3c3e311` |
 | P5 | Stage B Training (Adversarial) & Eval | In Progress (code & CPU gates done; Stage B H100 run in progress) | 2026-12-02 06:15 +0530 | `375e941..c34b39b` |
 | P6 | Streaming Wrapper & Equivalence | Done (re-run gate on Stage B ckpt after P5) | 2026-12-03 00:40 +0530 | `25c6e16..e6e86ea` |
-| P7–P12 | Remaining phases | Pending | — | — |
+| P7 | ONNX Export & Int8 Optimization | Pending | — | — |
+| P8 | Runtime Bitstream & UDP Transport | Done | 2026-12-03 00:56 +0530 | `d16adc0..6b2a905` |
+| P9–P12 | Remaining phases | Pending | — | — |
 
 ---
 
@@ -95,3 +97,13 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
   - Added `src/rvq_codec/streaming/streaming_wrapper.py` (`StreamingCodecWrapper`: hop-aligned input buffering, flat encoder/decoder state management, `encode_chunk`/`decode_chunk`/`process_chunk`/`flush`/`stream_utterance`, and `state_metadata()` matching P7's `manifest.json` schema with zero layer math).
   - Added permanent CI regression suite `tests/unit/test_streaming_equivalence.py`: validates `manifest.json` state shapes, `20` utterances × chunk sizes `{320, 640, 960}` (`max abs diff < 1e-5`, bit-identical `codes`) on default untrained `Codec` and trained checkpoints (with real LibriSpeech `test-clean` speech when present), plus irregular buffering, `flush()`, and VBR `{1, 4, 8}` stages.
 - **Gate:** `make lint` (`ruff` + `mypy`, 39 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/unit/test_streaming_equivalence.py` (`6 passed, 1 skipped` — untrained + `checkpoints/stage_a/latest.pt` passed; `checkpoints/stage_b/latest.pt` auto-enabled once Stage B writes it).
+
+---
+
+## P8 — Runtime Bitstream & UDP Transport
+- **Completed (`2026-12-03 00:56 +0530`, strictly PyTorch-free):**
+  - Added `runtime/bitstream/packetizer.py` (`pack_packet`, `unpack_packet`, `AudioPacket`, `PacketError`, `payload_size_bytes`): big-endian 8 B header (`!BHIB`: `version=1`, `uint16 seq_num`, `uint32 timestamp`, `stages_present`) + MSB-first tightly bit-packed codes (`18 B` total at `8 × 10` bits), rejecting out-of-range codes, invalid version/stages, truncation, and `>= 1200 B` MTU packets.
+  - Added `runtime/transport/udp_socket.py` (`UDPSocket`, `FramePacedSender`, `PacketReceiver`, `TransportCounters`): non-blocking IPv4 UDP with `< 1200 B` MTU check, monotonic frame-paced sending without catch-up bursts, and receive-only unpack loop counting `parse_errors` without crashing.
+  - Added `runtime/transport/network_sim.py` (`NetworkSimConfig`, `NetworkSimulator`, `ScheduledPacket`): seeded deterministic random loss, burst loss, jitter, reordering, and duplicate injection.
+  - Added `tests/unit/test_packetizer.py` (`11` tests) and `tests/network/test_udp_transport.py` (`3` tests).
+- **Gate:** `make lint` (`ruff` + `mypy`, 44 files, 0 issues), `CUDA_VISIBLE_DEVICES="" uv run pytest tests/unit/test_packetizer.py tests/network/test_udp_transport.py tests/unit/test_runtime_isolation.py` (`15/15` in `0.14s`).
