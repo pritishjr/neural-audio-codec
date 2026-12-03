@@ -16,7 +16,7 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 | P9 | Jitter Buffer & PLC | Done | 2026-12-03 02:11 +0530 | `8d7de1a..cd811da` |
 | P10 | End-to-End Integration & Latency Validation | Done | 2026-12-03 17:17 +0530 | `d54f7d6..9c03461` |
 | P11 | Hardening & Release | Done | 2026-12-03 20:34 +0530 | `acfea54..fecfa8d` |
-| P12 | Public Demo & Deployment (HF Space) | Pending | — | — |
+| P12 | Public Demo & Deployment (HF Space) | Code Done (live Space deploy pending weight upload) | 2026-12-04 02:29 +0530 | `08bda02..01993f1` |
 
 ---
 
@@ -163,3 +163,12 @@ Chronological log of completed phases in [`PLAN.md`](../PLAN.md). Append one ent
 - **Gate:**
   - `ruff` + `mypy` (`54` files, 0 issues); full pytest suite (`87 passed, 2 skipped` non-UDP + `5/5` UDP/two-process tests).
   - `docker build -f docker/Dockerfile.runtime -t stream-vq-runtime .` succeeded (`602 MB` image); inside container: `python -c "import torch"` raised `ModuleNotFoundError`, `pytest tests/unit/test_runtime_isolation.py tests/unit/test_packetizer.py tests/network/` passed (`23/23` in `0.30s`), and mounted two-process INT8 WAV loopback passed (`50/50` frames decoded, `0` underruns, `p50 = 71.6 ms`, **`p95 = 77.1 ms`**, `encode_rtf = 0.263`, `decode_rtf = 0.354`).
+
+---
+
+## P12 — Public Demo & Deployment (Hugging Face Space)
+- **Completed (`2026-12-04 02:29 +0530`, code & headless smoke gates done; live Space verification pending upload of trained ONNX weights + 2–3 `test-clean` WAVs to `pritishjr/stream-vq-onnx`):**
+  - Added root `app.py` (PyTorch-free, PortAudio-free Gradio CPU Space with `huggingface_hub` download from `pritishjr/stream-vq-onnx`, `scipy.signal.resample_poly` 16 kHz mono preprocessing with 10 s cap, thread-safe `RuntimePool` over `run_simulated_loopback`, full RVQ/loss/burst/jitter/reorder/PLC/precision controls, stats table, and pure-NumPy log-mel + waveform `matplotlib` plots).
+  - Added PyTorch-free `requirements.txt` (zero `torch`, zero `sounddevice`), root `README.md` with HF Space YAML frontmatter (`sdk: gradio`, `app_file: app.py`, `python_version: "3.13"`), and `.github/workflows/deploy_space.yaml` (`v*` tags + `workflow_dispatch` via `HF_TOKEN`).
+  - Added `tests/integration/test_space_app.py` and wired `app.py` lint/mypy (`Makefile`) + `requirements.txt` exclusion guard (`.github/workflows/ci.yaml`).
+- **Gate:** `ruff` + `mypy` (`55` files including `app.py`, 0 issues), `pytest tests/integration/test_space_app.py tests/unit/test_runtime_isolation.py` (`5/5` passed: AST isolation, `requirements.txt` guard, `README.md` frontmatter, and headless CPU `int8` + `fp32` inference handler).
