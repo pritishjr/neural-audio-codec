@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,7 +107,7 @@ def _git_short_sha() -> str:
         )
         return out.strip()
     except Exception:
-        return "unknown"
+        return os.environ.get("GIT_SHA", "").strip() or "unknown"
 
 
 def export_codec_to_onnx(

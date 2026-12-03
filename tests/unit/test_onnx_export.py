@@ -8,13 +8,17 @@ import torch
 from runtime.inference import ONNXCodecRuntime
 from rvq_codec.export.onnx_export import (
     ExportConfig,
+    _git_short_sha,
     export_codec_to_onnx,
     strip_and_verify_equivalence,
 )
 from rvq_codec.export.quantize_weights import quantize_exported_dir
 from rvq_codec.models.codec import Codec
 from rvq_codec.streaming.streaming_wrapper import StreamingCodecWrapper
+from rvq_codec.training.checkpoint import save_checkpoint
+from rvq_codec.training.trainer import ModelConfig, StageAConfig, build_codec
 from rvq_codec.utils.config import load_config
+from scripts.export import main as export_main
 from scripts.export import parse_args
 
 
@@ -97,3 +101,53 @@ def test_onnx_export_fp32_parity_and_int8_quantization(tmp_path: Path) -> None:
     assert np.array_equal(y_int8_a, y_int8_b)
     assert np.array_equal(c_int8_a, c_int8_b)
     assert rt_int8.decode_latent_1d(np.zeros(16, dtype=np.float32)).shape == (320,)
+
+
+def test_export_cli_and_git_sha_env_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    model_cfg = ModelConfig(
+        channels=8,
+        latent_dim=16,
+        strides=(2, 4, 5, 8),
+        dilations=(1,),
+        num_stages=4,
+        num_embeddings=32,
+    )
+    codec = build_codec(model_cfg)
+    opt = torch.optim.AdamW(codec.parameters(), lr=1e-3)
+    ckpt = save_checkpoint(
+        tmp_path / "ckpt.pt",
+        model=codec,
+        optimizer=opt,
+        step=1,
+        epoch=1,
+        config=StageAConfig(model=model_cfg),
+    )
+
+    # Simulate container without .git so GIT_SHA env fallback is exercised.
+    monkeypatch.setenv("GIT_SHA", "abc1234")
+    monkeypatch.setattr(
+        "rvq_codec.export.onnx_export.subprocess.check_output",
+        lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("no git")),
+    )
+    assert _git_short_sha() == "abc1234"
+
+    out_dir = tmp_path / "cli_out"
+    export_main(
+        [
+            "--checkpoint",
+            str(ckpt),
+            "--output-dir",
+            str(out_dir),
+            "--benchmark-frames",
+            "0",
+        ]
+    )
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["fp32_streaming_max_diff"] < 1e-4
+    manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["checkpoint_commit"] == "abc1234"
+    assert (out_dir / "encoder_step_int8.onnx").is_file()

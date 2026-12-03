@@ -8,7 +8,7 @@ import torch
 
 from runtime.inference import ONNXCodecRuntime
 from rvq_codec.evaluation.evaluate import load_codec_from_checkpoint
-from rvq_codec.export.onnx_export import ExportConfig, export_checkpoint_to_onnx
+from rvq_codec.export.onnx_export import ExportConfig, export_codec_to_onnx
 from rvq_codec.export.quantize_weights import quantize_exported_dir
 from rvq_codec.streaming.streaming_wrapper import StreamingCodecWrapper
 from rvq_codec.utils.config import load_config
@@ -49,12 +49,18 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     cfg = load_config(args.config, ExportConfig)
 
-    artifacts = export_checkpoint_to_onnx(args.checkpoint, args.output_dir, config=cfg)
+    codec, _ = load_codec_from_checkpoint(args.checkpoint, device="cpu")
+    artifacts = export_codec_to_onnx(
+        codec,
+        args.output_dir,
+        sample_rate=cfg.sample_rate,
+        protocol_version=cfg.protocol_version,
+        opset_version=cfg.opset_version,
+    )
     if cfg.quantize_int8 and not args.skip_int8:
         artifacts.update(quantize_exported_dir(args.output_dir))
 
     # Verify fp32 ONNX + NumPy RVQ parity against PyTorch streaming.
-    codec, _ = load_codec_from_checkpoint(args.checkpoint, device="cpu")
     gen = torch.Generator().manual_seed(0)
     x = torch.randn(1, 1, 8 * codec.hop_size, generator=gen, dtype=torch.float32) * 0.25
     y_pt, _ = StreamingCodecWrapper(codec).stream_utterance(x, chunk_size=codec.hop_size)
