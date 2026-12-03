@@ -1,3 +1,5 @@
+from functools import lru_cache
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -40,6 +42,22 @@ def compute_stoi(
     return float(stoi(ref_np[:length], deg_np[:length], sample_rate, extended=False))
 
 
+@lru_cache(maxsize=16)
+def _mel_transform(
+    sample_rate: int,
+    n_fft: int,
+    hop_length: int,
+    n_mels: int,
+) -> torchaudio.transforms.MelSpectrogram:
+    return torchaudio.transforms.MelSpectrogram(
+        sample_rate=sample_rate,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        n_mels=n_mels,
+        power=1.0,
+    )
+
+
 def compute_log_mel_distance(
     ref: np.ndarray | torch.Tensor,
     deg: np.ndarray | torch.Tensor,
@@ -55,13 +73,7 @@ def compute_log_mel_distance(
     ref_t = ref_t[:, :length]
     deg_t = deg_t[:, :length]
 
-    mel = torchaudio.transforms.MelSpectrogram(
-        sample_rate=sample_rate,
-        n_fft=n_fft,
-        hop_length=hop_length,
-        n_mels=n_mels,
-        power=1.0,
-    )
+    mel = _mel_transform(sample_rate, n_fft, hop_length, n_mels)
     ref_log = torch.log(mel(ref_t).clamp(min=1e-5))
     deg_log = torch.log(mel(deg_t).clamp(min=1e-5))
     return float(F.l1_loss(deg_log, ref_log).item())

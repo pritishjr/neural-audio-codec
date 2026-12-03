@@ -58,8 +58,10 @@ def test_stage_b_yaml_config_and_cli_parsing() -> None:
     assert cfg.amp_dtype == "bf16"
     assert cfg.discriminator.msd_scales == 3
     assert cfg.discriminator.stft_n_ffts == (128, 256, 512, 1024)
+    assert cfg.loss.stft_weight == 15.0
+    assert cfg.loss.l1_weight == 2.0
     assert cfg.loss.adv_weight == 1.0
-    assert cfg.loss.fm_weight == 2.0
+    assert cfg.loss.fm_weight == 10.0
 
     t_args = parse_train_args(
         [

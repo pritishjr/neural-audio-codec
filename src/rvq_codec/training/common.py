@@ -1,9 +1,14 @@
 import json
+import logging
 import math
+import time
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Literal
 
 import torch
+
+from rvq_codec.training.checkpoint import save_checkpoint
 
 AmpDtype = Literal["fp32", "bf16"]
 
@@ -139,3 +144,127 @@ def log_val_audio(
             recon.detach().float().cpu().clamp(-1.0, 1.0).numpy(), sample_rate=sample_rate
         )
     wandb_run.log(payload, step=step)
+
+
+def run_training_loop(
+    trainer: Any,
+    train_loader: Iterable[dict[str, torch.Tensor]],
+    val_loader: Iterable[dict[str, torch.Tensor]] | None,
+    *,
+    optimizer: torch.optim.Optimizer,
+    stage_label: str,
+    val_metric_key: str,
+    log_step: Callable[[dict[str, Any]], None],
+    logger: logging.Logger,
+) -> list[dict[str, Any]]:
+    """Shared epoch/step/validation/checkpoint/W&B loop for Stage A and Stage B trainers."""
+    history: list[dict[str, Any]] = []
+    cfg = trainer.config
+    ckpt_dir = Path(cfg.checkpoint_dir)
+    last_saved_step = -1
+    t_window = time.perf_counter()
+    steps_in_window = 0
+
+    try:
+        while trainer.step < cfg.max_steps and not trainer.stopped_early:
+            trainer.epoch += 1
+            dataset = getattr(train_loader, "dataset", None)
+            if dataset is not None and hasattr(dataset, "set_epoch"):
+                dataset.set_epoch(trainer.epoch)
+
+            progressed = False
+            for batch in train_loader:
+                progressed = True
+                metrics = trainer.train_step(batch["waveform"], batch.get("loss_mask"))
+                steps_in_window += 1
+                history.append(metrics)
+
+                if cfg.log_every > 0 and trainer.step % cfg.log_every == 0:
+                    elapsed = max(1e-6, time.perf_counter() - t_window)
+                    metrics["steps_per_sec"] = steps_in_window / elapsed
+                    t_window = time.perf_counter()
+                    steps_in_window = 0
+                    emit_metrics(
+                        "train",
+                        trainer.step,
+                        trainer.epoch,
+                        metrics,
+                        log_file=cfg.log_file,
+                        wandb_run=trainer._wandb_run,
+                    )
+                    log_step(metrics)
+
+                if (
+                    val_loader is not None
+                    and cfg.val_every > 0
+                    and trainer.step % cfg.val_every == 0
+                ):
+                    val_metrics = trainer.validate(val_loader)
+                    emit_metrics(
+                        "val",
+                        trainer.step,
+                        trainer.epoch,
+                        val_metrics,
+                        log_file=cfg.log_file,
+                        wandb_run=trainer._wandb_run,
+                    )
+                    is_best, should_stop = trainer.early_stopping.update(
+                        val_metrics[val_metric_key]
+                    )
+                    if is_best:
+                        save_checkpoint(
+                            ckpt_dir / "best.pt",
+                            model=trainer.model,
+                            optimizer=optimizer,
+                            step=trainer.step,
+                            epoch=trainer.epoch,
+                            config=cfg,
+                            metrics=val_metrics,
+                            extra=trainer._checkpoint_extra(),
+                        )
+                    if should_stop:
+                        trainer.stopped_early = True
+                        logger.info(
+                            "Early stopping %s at step=%d (best val %s=%.4f, patience=%d)",
+                            stage_label,
+                            trainer.step,
+                            val_metric_key,
+                            trainer.best_val_loss,
+                            cfg.early_stopping_patience,
+                        )
+                        break
+
+                if cfg.checkpoint_every > 0 and trainer.step % cfg.checkpoint_every == 0:
+                    save_checkpoint(
+                        ckpt_dir / "latest.pt",
+                        model=trainer.model,
+                        optimizer=optimizer,
+                        step=trainer.step,
+                        epoch=trainer.epoch,
+                        config=cfg,
+                        metrics=metrics,
+                        extra=trainer._checkpoint_extra(),
+                    )
+                    last_saved_step = trainer.step
+
+                if trainer.step >= cfg.max_steps:
+                    break
+
+            if not progressed:
+                raise ValueError("Training dataloader yielded zero batches")
+
+        if history and last_saved_step != trainer.step:
+            save_checkpoint(
+                ckpt_dir / "latest.pt",
+                model=trainer.model,
+                optimizer=optimizer,
+                step=trainer.step,
+                epoch=trainer.epoch,
+                config=cfg,
+                metrics=history[-1],
+                extra=trainer._checkpoint_extra(),
+            )
+    finally:
+        if trainer._wandb_run is not None:
+            trainer._wandb_run.finish()
+    return history

@@ -1,4 +1,3 @@
-import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -15,15 +14,15 @@ from rvq_codec.losses.commitment import CommitmentLoss
 from rvq_codec.losses.reconstruction import ReconstructionLoss, _apply_loss_mask
 from rvq_codec.models.codec import Codec
 from rvq_codec.models.discriminator import CodecDiscriminator
-from rvq_codec.training.checkpoint import load_checkpoint, save_checkpoint
+from rvq_codec.training.checkpoint import load_checkpoint
 from rvq_codec.training.common import (
     AmpDtype,
     EarlyStoppingTracker,
     configure_cuda_speed,
-    emit_metrics,
     log_val_audio,
     make_warmup_cosine_scheduler,
     resolve_amp_dtype,
+    run_training_loop,
 )
 from rvq_codec.training.quantizer_dropout import sample_num_active_stages
 from rvq_codec.training.trainer import ModelConfig, resolve_device
@@ -459,122 +458,27 @@ class StageBTrainer:
         train_loader: Iterable[dict[str, torch.Tensor]],
         val_loader: Iterable[dict[str, torch.Tensor]] | None = None,
     ) -> list[dict[str, Any]]:
-        history: list[dict[str, Any]] = []
-        ckpt_dir = Path(self.config.checkpoint_dir)
-        last_saved_step = -1
-        t_window = time.perf_counter()
-        steps_in_window = 0
+        def _log_step(m: dict[str, Any]) -> None:
+            logger.info(
+                "step=%d loss_g=%.4f loss_d=%.4f loss_recon=%.4f lr=%.2e "
+                "speed=%.2f step/s stages=%d",
+                self.step,
+                m["loss_g"],
+                m["loss_d"],
+                m["loss_recon"],
+                m["lr_g"],
+                m["steps_per_sec"],
+                m["num_active_stages"],
+            )
 
-        try:
-            while self.step < self.config.max_steps and not self.stopped_early:
-                self.epoch += 1
-                dataset = getattr(train_loader, "dataset", None)
-                if dataset is not None and hasattr(dataset, "set_epoch"):
-                    dataset.set_epoch(self.epoch)
-
-                progressed = False
-                for batch in train_loader:
-                    progressed = True
-                    metrics = self.train_step(batch["waveform"], batch.get("loss_mask"))
-                    steps_in_window += 1
-                    history.append(metrics)
-
-                    if self.config.log_every > 0 and self.step % self.config.log_every == 0:
-                        elapsed = max(1e-6, time.perf_counter() - t_window)
-                        metrics["steps_per_sec"] = steps_in_window / elapsed
-                        t_window = time.perf_counter()
-                        steps_in_window = 0
-                        emit_metrics(
-                            "train",
-                            self.step,
-                            self.epoch,
-                            metrics,
-                            log_file=self.config.log_file,
-                            wandb_run=self._wandb_run,
-                        )
-                        logger.info(
-                            "step=%d loss_g=%.4f loss_d=%.4f loss_recon=%.4f lr=%.2e "
-                            "speed=%.2f step/s stages=%d",
-                            self.step,
-                            metrics["loss_g"],
-                            metrics["loss_d"],
-                            metrics["loss_recon"],
-                            metrics["lr_g"],
-                            metrics["steps_per_sec"],
-                            metrics["num_active_stages"],
-                        )
-
-                    if (
-                        val_loader is not None
-                        and self.config.val_every > 0
-                        and self.step % self.config.val_every == 0
-                    ):
-                        val_metrics = self.validate(val_loader)
-                        emit_metrics(
-                            "val",
-                            self.step,
-                            self.epoch,
-                            val_metrics,
-                            log_file=self.config.log_file,
-                            wandb_run=self._wandb_run,
-                        )
-                        is_best, should_stop = self.early_stopping.update(val_metrics["loss_recon"])
-                        if is_best:
-                            save_checkpoint(
-                                ckpt_dir / "best.pt",
-                                model=self.model,
-                                optimizer=self.opt_g,
-                                step=self.step,
-                                epoch=self.epoch,
-                                config=self.config,
-                                metrics=val_metrics,
-                                extra=self._checkpoint_extra(),
-                            )
-                        if should_stop:
-                            self.stopped_early = True
-                            logger.info(
-                                "Early stopping Stage B at step=%d (best val loss_recon=%.4f, "
-                                "patience=%d)",
-                                self.step,
-                                self.best_val_loss,
-                                self.config.early_stopping_patience,
-                            )
-                            break
-
-                    if (
-                        self.config.checkpoint_every > 0
-                        and self.step % self.config.checkpoint_every == 0
-                    ):
-                        save_checkpoint(
-                            ckpt_dir / "latest.pt",
-                            model=self.model,
-                            optimizer=self.opt_g,
-                            step=self.step,
-                            epoch=self.epoch,
-                            config=self.config,
-                            metrics=metrics,
-                            extra=self._checkpoint_extra(),
-                        )
-                        last_saved_step = self.step
-
-                    if self.step >= self.config.max_steps:
-                        break
-
-                if not progressed:
-                    raise ValueError("Training dataloader yielded zero batches")
-
-            if history and last_saved_step != self.step:
-                save_checkpoint(
-                    ckpt_dir / "latest.pt",
-                    model=self.model,
-                    optimizer=self.opt_g,
-                    step=self.step,
-                    epoch=self.epoch,
-                    config=self.config,
-                    metrics=history[-1],
-                    extra=self._checkpoint_extra(),
-                )
-        finally:
-            if self._wandb_run is not None:
-                self._wandb_run.finish()
-        return history
+        # Track phase-invariant val loss_stft for best.pt (waveform L1 rises under GAN sharpening).
+        return run_training_loop(
+            self,
+            train_loader,
+            val_loader,
+            optimizer=self.opt_g,
+            stage_label="Stage B",
+            val_metric_key="loss_stft",
+            log_step=_log_step,
+            logger=logger,
+        )

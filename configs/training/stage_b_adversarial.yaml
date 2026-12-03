@@ -11,7 +11,7 @@ grad_clip_norm_d: 1.0
 batch_size: 64
 max_steps: 20000
 quantizer_dropout: true
-# Disable loss_recon early stopping for GAN fine-tuning (recon rises slightly as D sharpens audio).
+# Disable early stopping for GAN fine-tuning; best.pt tracks phase-invariant val loss_stft.
 early_stopping_patience: 0
 early_stopping_min_delta: 0.001
 amp_dtype: bf16
@@ -43,11 +43,11 @@ discriminator:
   stft_win_lengths: [128, 256, 512, 1024]
   stft_channels: 32
 loss:
-  stft_weight: 1.0
-  l1_weight: 1.0
+  stft_weight: 15.0
+  l1_weight: 2.0
   commitment_weight: 1.0
   adv_weight: 1.0
-  fm_weight: 2.0
+  fm_weight: 10.0
   n_ffts: [128, 256, 512, 1024, 2048]
   hop_lengths: [32, 64, 128, 256, 512]
   win_lengths: [128, 256, 512, 1024, 2048]

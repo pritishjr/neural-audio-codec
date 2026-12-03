@@ -111,6 +111,39 @@ def _apply_cli_overrides[T: (StageAConfig, StageBConfig)](cfg: T, args: argparse
     return replace(cfg, **updates) if updates else cfg
 
 
+def _build_loaders(
+    args: argparse.Namespace,
+    data_cfg: DataConfig,
+    *,
+    batch_size: int,
+    seed: int,
+    pin_memory: bool,
+) -> tuple[Any, Any]:
+    train_ds = SpeechCodecDataset(args.train_manifest, data_cfg, is_train=True, seed=seed)
+    train_loader = create_dataloader(
+        train_ds,
+        batch_size=batch_size,
+        shuffle=True,
+        seed=seed,
+        num_workers=args.num_workers,
+        drop_last=len(train_ds) >= batch_size,
+        pin_memory=pin_memory,
+    )
+    val_loader = (
+        create_dataloader(
+            SpeechCodecDataset(args.val_manifest, data_cfg, is_train=False, seed=seed),
+            batch_size=batch_size,
+            shuffle=False,
+            seed=seed,
+            num_workers=args.num_workers,
+            pin_memory=pin_memory,
+        )
+        if args.val_manifest is not None
+        else None
+    )
+    return train_loader, val_loader
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     data_cfg = load_config(args.data_config, DataConfig)
@@ -120,31 +153,9 @@ def main(argv: list[str] | None = None) -> None:
     if args.stage == "a":
         train_cfg_a = _apply_cli_overrides(load_config(args.config, StageAConfig), args)
         seed_everything(train_cfg_a.seed)
-        train_ds = SpeechCodecDataset(
-            args.train_manifest, data_cfg, is_train=True, seed=train_cfg_a.seed
-        )
-        train_loader = create_dataloader(
-            train_ds,
-            batch_size=train_cfg_a.batch_size,
-            shuffle=True,
-            seed=train_cfg_a.seed,
-            num_workers=args.num_workers,
-            drop_last=len(train_ds) >= train_cfg_a.batch_size,
+        train_loader, val_loader = _build_loaders(
+            args, data_cfg, batch_size=train_cfg_a.batch_size, seed=train_cfg_a.seed,
             pin_memory=pin_memory,
-        )
-        val_loader = (
-            create_dataloader(
-                SpeechCodecDataset(
-                    args.val_manifest, data_cfg, is_train=False, seed=train_cfg_a.seed
-                ),
-                batch_size=train_cfg_a.batch_size,
-                shuffle=False,
-                seed=train_cfg_a.seed,
-                num_workers=args.num_workers,
-                pin_memory=pin_memory,
-            )
-            if args.val_manifest is not None
-            else None
         )
         trainer_a = StageATrainer(
             build_codec(train_cfg_a.model),
@@ -159,29 +170,9 @@ def main(argv: list[str] | None = None) -> None:
 
     train_cfg_b = _apply_cli_overrides(load_config(args.config, StageBConfig), args)
     seed_everything(train_cfg_b.seed)
-    train_ds = SpeechCodecDataset(
-        args.train_manifest, data_cfg, is_train=True, seed=train_cfg_b.seed
-    )
-    train_loader = create_dataloader(
-        train_ds,
-        batch_size=train_cfg_b.batch_size,
-        shuffle=True,
-        seed=train_cfg_b.seed,
-        num_workers=args.num_workers,
-        drop_last=len(train_ds) >= train_cfg_b.batch_size,
+    train_loader, val_loader = _build_loaders(
+        args, data_cfg, batch_size=train_cfg_b.batch_size, seed=train_cfg_b.seed,
         pin_memory=pin_memory,
-    )
-    val_loader = (
-        create_dataloader(
-            SpeechCodecDataset(args.val_manifest, data_cfg, is_train=False, seed=train_cfg_b.seed),
-            batch_size=train_cfg_b.batch_size,
-            shuffle=False,
-            seed=train_cfg_b.seed,
-            num_workers=args.num_workers,
-            pin_memory=pin_memory,
-        )
-        if args.val_manifest is not None
-        else None
     )
     trainer_b = StageBTrainer(
         build_codec(train_cfg_b.model),
