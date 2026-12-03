@@ -51,11 +51,3 @@ STREAM_VQ_ARTIFACT_DIR=checkpoints/onnx_stage_b python app.py
 huggingface-cli upload pritishjr/stream-vq-onnx checkpoints/onnx_stage_b .
 huggingface-cli upload pritishjr/stream-vq-onnx path/to/examples examples
 ```
-
-## Documentation
-
-- [Architecture](docs/architecture.md)
-- [Real-Time Design & Wire Protocol](docs/real_time_design.md)
-- [Model Card & Training Reproducibility](docs/model_card.md)
-- [Design Decisions](docs/decisions.md)
-- [Phase Register](docs/phase_register.md)

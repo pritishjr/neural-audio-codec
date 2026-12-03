@@ -27,3 +27,7 @@ wandb/
 .vscode/
 
 .ua/
+
+# Private planning and documentation notes
+/docs/
+/PLAN.md
