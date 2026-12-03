@@ -1,0 +1,30 @@
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
+
+ARG GIT_SHA=unknown
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GIT_SHA=${GIT_SHA} \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=automatic \
+    PATH="/app/.venv/bin:${PATH}"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        libsndfile1 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /usr/local/bin/uv
+
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version README.md ./
+RUN uv sync --frozen --no-install-project --extra train --extra dev
+
+COPY src ./src
+COPY runtime ./runtime
+COPY configs ./configs
+COPY scripts ./scripts
+COPY tests ./tests
+RUN uv sync --frozen --extra train --extra dev
+
+CMD ["python", "scripts/train.py", "--help"]

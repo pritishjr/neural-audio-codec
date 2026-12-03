@@ -12,16 +12,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --extra train --extra dev
-      - run: make lint
-      - run: make test
+        with:
+          enable-cache: true
+      - run: >
+          uv sync --no-sources --extra train --extra dev
+          --index https://download.pytorch.org/whl/cpu
+          --index-strategy unsafe-best-match
+      - env:
+          UV_NO_SYNC: "1"
+        run: |
+          make lint
+          make test
 
   runtime-isolation:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --no-dev
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
       - run: |
-          uv run python -c "import runtime"
-          uv run python -c "import importlib.util; assert importlib.util.find_spec('torch') is None"
+          uv run --no-sync python -c "import runtime"
+          uv run --no-sync python -c "import importlib.util; assert importlib.util.find_spec('torch') is None"
+          uv run --no-sync --with pytest pytest tests/unit/test_runtime_isolation.py tests/unit/test_packetizer.py tests/network/
+
+  docker-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f docker/Dockerfile.runtime -t stream-vq-runtime .
+      - run: |
+          docker run --rm stream-vq-runtime python -c "import importlib.util; assert importlib.util.find_spec('torch') is None"
+          docker run --rm stream-vq-runtime pytest tests/unit/test_runtime_isolation.py tests/unit/test_packetizer.py tests/network/

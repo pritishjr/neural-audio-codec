@@ -1,0 +1,30 @@
+FROM python:3.13-slim
+
+ENV UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never \
+    PATH="/app/.venv/bin:${PATH}"
+
+# iproute2 provides Linux `tc netem` for packet loss/jitter testing in P10/P11.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        iproute2 \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:0.6 /uv /usr/local/bin/uv
+
+WORKDIR /app
+COPY pyproject.toml uv.lock .python-version README.md ./
+RUN uv sync --frozen --no-dev --no-install-project
+
+COPY runtime ./runtime
+COPY src/rvq_codec/__init__.py ./src/rvq_codec/__init__.py
+COPY scripts/run_realtime_demo.py ./scripts/run_realtime_demo.py
+COPY tests/network ./tests/network
+COPY tests/unit/test_packetizer.py ./tests/unit/test_packetizer.py
+COPY tests/unit/test_runtime_isolation.py ./tests/unit/test_runtime_isolation.py
+RUN uv sync --frozen --no-dev \
+    && uv pip install --python /app/.venv/bin/python --no-cache pytest
+
+# Build-time guard: runtime image must remain strictly PyTorch-free.
+RUN python -c "import importlib.util, runtime; assert importlib.util.find_spec('torch') is None"
+
+CMD ["python", "scripts/run_realtime_demo.py", "--help"]

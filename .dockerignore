@@ -1,0 +1,14 @@
+.git
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.ua
+.vscode
+.DS_Store
+__pycache__
+*.pyc
+checkpoints
+data
+docs/codebase
+wandb
