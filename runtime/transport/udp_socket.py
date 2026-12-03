@@ -22,8 +22,6 @@ class TransportCounters:
     packets_sent: int = 0
     packets_received: int = 0
     parse_errors: int = 0
-    dropped_late: int = 0
-    dropped_duplicate: int = 0
 
 
 class UDPSocket:

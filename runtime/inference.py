@@ -65,6 +65,28 @@ class ONNXCodecRuntime:
         self.dec_states: list[np.ndarray] = []
         self.reset()
 
+    def with_fresh_state(self) -> "ONNXCodecRuntime":
+        """Return a thread-isolated stream view sharing read-only ONNX sessions and codebooks."""
+        clone = object.__new__(type(self))
+        clone.manifest = self.manifest
+        clone.sample_rate = self.sample_rate
+        clone.hop_size = self.hop_size
+        clone.num_stages = self.num_stages
+        clone.num_embeddings = self.num_embeddings
+        clone.latent_dim = self.latent_dim
+        clone.bits_per_code = self.bits_per_code
+        clone.precision = self.precision
+        clone.codebooks = self.codebooks
+        clone._codebook_sq = self._codebook_sq
+        clone._enc_sess = self._enc_sess
+        clone._dec_sess = self._dec_sess
+        clone._enc_input_names = self._enc_input_names
+        clone._dec_input_names = self._dec_input_names
+        clone.enc_states = []
+        clone.dec_states = []
+        clone.reset()
+        return clone
+
     def reset(self) -> None:
         """Reset all explicit encoder and decoder streaming state tensors to zeros."""
         self.enc_states = [

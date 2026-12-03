@@ -1,4 +1,3 @@
-import threading
 import time
 from collections.abc import Callable
 
@@ -12,8 +11,7 @@ class PlayoutClock:
         self.frame_interval_s = frame_interval_s
         self._tick = 0
         self._next_deadline: float | None = None
-        self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
+        self.overruns = 0
 
     @property
     def ticks(self) -> int:
@@ -22,6 +20,7 @@ class PlayoutClock:
     def reset(self) -> None:
         self._tick = 0
         self._next_deadline = None
+        self.overruns = 0
 
     def wait_next_tick(self) -> int:
         """Sleep until the next monotonic tick deadline and return the tick index."""
@@ -32,9 +31,13 @@ class PlayoutClock:
             wait = self._next_deadline - now
             if wait > 0.0:
                 time.sleep(wait)
-            elif now - self._next_deadline > 2.0 * self.frame_interval_s:
-                # Resync after OS pause to avoid catch-up bursts.
-                self._next_deadline = now
+            else:
+                late = now - self._next_deadline
+                if late > self.frame_interval_s:
+                    self.overruns += 1
+                if late > 2.0 * self.frame_interval_s:
+                    # Resync after OS pause to avoid catch-up bursts.
+                    self._next_deadline = now
             self._next_deadline += self.frame_interval_s
 
         current = self._tick
@@ -57,24 +60,3 @@ class PlayoutClock:
         current = self._tick
         self._tick += 1
         return current
-
-    def start(self, on_tick: Callable[[int], None]) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
-        self._stop_event.clear()
-
-        def _loop() -> None:
-            while not self._stop_event.is_set():
-                tick = self.wait_next_tick()
-                if self._stop_event.is_set():
-                    break
-                on_tick(tick)
-
-        self._thread = threading.Thread(target=_loop, name="stream-vq-playout", daemon=True)
-        self._thread.start()
-
-    def stop(self, timeout_s: float = 1.0) -> None:
-        self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout_s)
-            self._thread = None
