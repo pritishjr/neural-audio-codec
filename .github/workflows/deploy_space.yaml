@@ -24,6 +24,6 @@ jobs:
       - name: Push repository to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-          HF_SPACE_REPO: ${{ vars.HF_SPACE_REPO || 'pritishjr/stream-vq' }}
+          HF_SPACE_REPO: pritishjr/stream-vq
         run: |
           git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_REPO}" HEAD:refs/heads/main

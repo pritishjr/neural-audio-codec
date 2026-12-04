@@ -31,3 +31,7 @@ wandb/
 # Private planning and documentation notes
 /docs/
 /PLAN.md
+
+# Local AI agent/skill tooling
+/.github/agents/
+/.github/skills/
