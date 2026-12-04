@@ -21,9 +21,16 @@ jobs:
             echo "HF_TOKEN secret is not configured." >&2
             exit 1
           fi
-      - name: Push repository to Hugging Face Space
+      - name: Inject HF Space frontmatter and push
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           HF_SPACE_REPO: pritishjr/stream-vq
         run: |
+          {
+            printf -- '---\ntitle: Stream-VQ\nemoji: 🎙️\ncolorFrom: blue\ncolorTo: indigo\nsdk: static\napp_file: index.html\npinned: false\n---\n\n'
+            cat README.md
+          } > README.hf.md && mv README.hf.md README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore(space): inject HF Space YAML frontmatter"
           git push --force "https://user:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE_REPO}" HEAD:refs/heads/main

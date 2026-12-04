@@ -40,14 +40,13 @@ def test_space_requirements_exclude_torch_and_sounddevice() -> None:
     assert {"gradio", "numpy", "onnxruntime", "scipy", "matplotlib", "huggingface_hub"} <= pkg_names
 
 
-def test_readme_has_valid_hf_space_frontmatter() -> None:
-    text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    assert text.startswith("---\n")
-    parts = text.split("---\n", 2)
-    assert len(parts) == 3
-    meta = yaml.safe_load(parts[1])
-    assert meta["sdk"] == "static"
-    assert meta["app_file"] == "index.html"
+def test_space_deploy_and_static_index_config() -> None:
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github" / "workflows" / "deploy_space.yaml").read_text(encoding="utf-8")
+    )
+    steps_text = "\n".join(str(s.get("run", "")) for s in workflow["jobs"]["deploy-space"]["steps"])
+    assert "sdk: static" in steps_text
+    assert "app_file: index.html" in steps_text
 
     html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
     assert "onnxruntime-web" in html

@@ -1,4 +1,3 @@
-
 # Stream-VQ
 
 **A strictly causal `16 kHz` neural speech codec (`0.5–4.0 kbps`, `20 ms` frames) with a PyTorch-free ONNX Runtime stack, bit-packed UDP transport, jitter buffer, packet-loss concealment, and an in-browser WebAssembly demo.**
