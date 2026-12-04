@@ -15,7 +15,7 @@ from runtime.jitter_buffer.plc import PLCMode
 from runtime.pipeline import PipelineConfig, PipelineStats, run_simulated_loopback
 from runtime.transport.network_sim import NetworkSimConfig
 
-HF_MODEL_REPO = os.environ.get("STREAM_VQ_HF_REPO", "pritishjr/stream-vq-onnx")
+HF_MODEL_REPO = os.environ.get("STREAM_VQ_HF_REPO", "pritishjr/stream-vq")
 TARGET_SR = 16000
 MAX_CLIP_SECONDS = 10.0
 

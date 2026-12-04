@@ -45,9 +45,9 @@ pip install -r requirements.txt
 STREAM_VQ_ARTIFACT_DIR=checkpoints/onnx_stage_b python app.py
 ```
 
-### 4. Publish ONNX Artifacts to Hugging Face (`pritishjr/stream-vq-onnx`)
+### 4. Publish ONNX Artifacts to Hugging Face (`pritishjr/stream-vq`)
 
 ```bash
-huggingface-cli upload pritishjr/stream-vq-onnx checkpoints/onnx_stage_b .
-huggingface-cli upload pritishjr/stream-vq-onnx path/to/examples examples
+hf upload pritishjr/stream-vq checkpoints/onnx_stage_b .
+hf upload pritishjr/stream-vq path/to/examples examples
 ```
