@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stream-VQ — Real-Time Causal Neural Speech Codec (WASM)</title>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #121a2e;
+      --panel-2: #18233d;
+      --border: #253459;
+      --text: #e6ecf8;
+      --muted: #93a4c7;
+      --accent: #4f8cff;
+      --accent-hover: #3b78eb;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 24px 18px 48px; }
+    header { margin-bottom: 20px; }
+    h1 { margin: 0 0 6px; font-size: 1.75rem; letter-spacing: -0.02em; }
+    .subtitle { color: var(--muted); margin: 0; font-size: 0.95rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .badge {
+      font-size: 0.78rem; padding: 3px 9px; border-radius: 999px;
+      background: var(--panel-2); border: 1px solid var(--border); color: #c7d6f5;
+    }
+    .grid { display: grid; grid-template-columns: 380px 1fr; gap: 18px; align-items: start; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px 18px;
+    }
+    .card h2 {
+      margin: 0 0 12px; font-size: 0.95rem; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--muted);
+    }
+    .row { margin-bottom: 12px; }
+    .row label {
+      display: flex; justify-content: space-between; font-size: 0.88rem; margin-bottom: 4px;
+    }
+    .val { color: var(--accent); font-variant-numeric: tabular-nums; font-weight: 600; }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+    input[type="number"], select {
+      width: 100%; padding: 7px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      font-size: 0.88rem;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); border-radius: 8px;
+      padding: 8px 12px; font-size: 0.86rem; font-weight: 600;
+      background: var(--panel-2); color: var(--text); transition: 0.15s;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary {
+      width: 100%; padding: 11px 14px; font-size: 0.95rem;
+      background: var(--accent); border-color: var(--accent); color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+    button.recording { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .check-row { display: flex; align-items: center; gap: 8px; font-size: 0.88rem; }
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .status {
+      margin-top: 10px; font-size: 0.84rem; color: var(--muted);
+      min-height: 20px; font-variant-numeric: tabular-nums;
+    }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+    progress {
+      width: 100%; height: 8px; margin-top: 6px; border-radius: 999px;
+      overflow: hidden; accent-color: var(--accent);
+    }
+    audio { width: 100%; height: 38px; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td {
+      padding: 7px 10px; border-bottom: 1px solid var(--border);
+      text-align: left; font-variant-numeric: tabular-nums;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .plots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+    @media (max-width: 720px) { .plots { grid-template-columns: 1fr; } }
+    .plot-box {
+      background: #090d1a; border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px;
+    }
+    .plot-title { font-size: 0.78rem; color: var(--muted); margin-bottom: 4px; }
+    canvas { width: 100%; height: 140px; display: block; border-radius: 4px; }
+    .file-input { width: 100%; font-size: 0.84rem; color: var(--muted); }
+    a.dl {
+      display: inline-block; margin-top: 8px; font-size: 0.83rem;
+      color: var(--accent); text-decoration: none;
+    }
+    a.dl:hover { text-decoration: underline; }
+    .note { font-size: 0.78rem; color: var(--muted); margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>🎙️ Stream-VQ — Real-Time Causal Neural Speech Codec</h1>
+      <p class="subtitle">
+        Strictly causal <code>16 kHz</code> RVQ speech codec (<code>0.5–4.0 kbps</code>,
+        <code>20 ms</code> frames) running <strong>100% client-side in your browser</strong> via
+        ONNX Runtime Web (WASM) — zero PyTorch, zero backend server.
+      </p>
+      <div class="badges">
+        <span class="badge">Causal Conv1D/ConvT (RF = 2,662)</span>
+        <span class="badge">8-Stage RVQ (1024 × 128)</span>
+        <span class="badge">Jitter Buffer (60 ms) + PLC v1/v2</span>
+        <span class="badge">ONNX Runtime Web (WASM)</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- Left controls -->
+      <div class="card">
+        <h2>1. Input Audio (16 kHz Mono, max 10 s)</h2>
+        <div class="row">
+          <div class="btn-row">
+            <button id="ex1Btn" type="button">Example 1</button>
+            <button id="ex2Btn" type="button">Example 2</button>
+            <button id="ex3Btn" type="button">Example 3</button>
+            <button id="recBtn" type="button">● Record Mic</button>
+          </div>
+        </div>
+        <div class="row">
+          <input id="fileInput" class="file-input" type="file" accept="audio/*" />
+        </div>
+        <div class="row">
+          <label><span>Original Input</span><span id="origMeta" class="val">None loaded</span></label>
+          <audio id="origAudio" controls></audio>
+        </div>
+
+        <h2 style="margin-top:18px;">2. Codec &amp; Network Controls</h2>
+        <div class="row">
+          <label>
+            <span>RVQ Active Stages</span>
+            <span id="stagesVal" class="val">8 (4.0 kbps)</span>
+          </label>
+          <input id="stages" type="range" min="1" max="8" step="1" value="8" />
+        </div>
+        <div class="row">
+          <label><span>Packet Loss (%)</span><span id="lossVal" class="val">0%</span></label>
+          <input id="lossPct" type="range" min="0" max="15" step="1" value="0" />
+        </div>
+        <div class="row check-row">
+          <input id="burst" type="checkbox" />
+          <label for="burst" style="margin:0;cursor:pointer;">Burst Loss (4-frame bursts @ 3%)</label>
+        </div>
+        <div class="row">
+          <label><span>Network Jitter (ms)</span><span id="jitterVal" class="val">10 ms</span></label>
+          <input id="jitterMs" type="range" min="0" max="40" step="1" value="10" />
+        </div>
+        <div class="row">
+          <label><span>Packet Reordering (%)</span><span id="reorderVal" class="val">0%</span></label>
+          <input id="reorderPct" type="range" min="0" max="20" step="1" value="0" />
+        </div>
+        <div class="two-col row">
+          <div>
+            <label for="plcMode">PLC Mode</label>
+            <select id="plcMode">
+              <option value="v2" selected>v2 (Latent Repeat)</option>
+              <option value="v1">v1 (Audio Repeat)</option>
+              <option value="off">Off (Zero-Fill)</option>
+            </select>
+          </div>
+          <div>
+            <label for="precision">ONNX Precision</label>
+            <select id="precision">
+              <option value="int8" selected>INT8 (~15 MB)</option>
+              <option value="fp32">FP32 (~31 MB)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <label for="seed">Deterministic Seed</label>
+          <input id="seed" type="number" value="42" step="1" />
+        </div>
+
+        <button id="runBtn" class="primary" type="button" disabled>
+          Encode → Network Sim → Decode
+        </button>
+        <progress id="prog" value="0" max="100" hidden></progress>
+        <div id="status" class="status">Loading manifest &amp; INT8 ONNX models from Hugging Face…</div>
+      </div>
+
+      <!-- Right outputs -->
+      <div class="card">
+        <h2>3. Reconstructed Output &amp; Diagnostics</h2>
+        <div class="row">
+          <label><span>Reconstructed Speech (16 kHz)</span><span id="reconMeta" class="val">—</span></label>
+          <audio id="reconAudio" controls></audio>
+          <a id="downloadLink" class="dl" download="stream_vq_reconstructed.wav" hidden>
+            ⬇ Download Reconstructed WAV
+          </a>
+        </div>
+
+        <table id="statsTable">
+          <thead>
+            <tr><th>Metric</th><th>Value</th></tr>
+          </thead>
+          <tbody id="statsBody">
+            <tr><td>Status</td><td>Load an example or record audio, then click Run.</td></tr>
+          </tbody>
+        </table>
+
+        <div class="plots">
+          <div class="plot-box">
+            <div class="plot-title">Original (16 kHz) — Waveform</div>
+            <canvas id="origWave" width="520" height="140"></canvas>
+          </div>
+          <div class="plot-box">
+            <div class="plot-title">Reconstructed — Waveform</div>
+            <canvas id="reconWave" width="520" height="140"></canvas>
+          </div>
+          <div class="plot-box">
+            <div class="plot-title">Original — Log-Mel Spectrogram</div>
+            <canvas id="origSpec" width="520" height="140"></canvas>
+          </div>
+          <div class="plot-box">
+            <div class="plot-title">Reconstructed — Log-Mel Spectrogram</div>
+            <canvas id="reconSpec" width="520" height="140"></canvas>
+          </div>
+        </div>
+
+        <p class="note">
+          Artifacts fetched directly from
+          <a href="https://huggingface.co/pritishjr/stream-vq" target="_blank" rel="noopener" style="color:var(--accent);">
+            huggingface.co/pritishjr/stream-vq
+          </a>
+          (LibriSpeech <code>test-clean</code> CC BY 4.0 examples). Browser WASM RTF reflects single-threaded WebAssembly speed.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    const params = new URLSearchParams(window.location.search);
+    const MODEL_BASE = (
+      params.get("base") || "https://huggingface.co/pritishjr/stream-vq/resolve/main"
+    ).replace(/\/+$/, "");
+
+    ort.env.wasm.numThreads = 1;
+    ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/";
+
+    const TARGET_SR = 16000;
+    const MAX_SECONDS = 10.0;
+
+    // UI elements
+    const $ = (id) => document.getElementById(id);
+    const statusEl = $("status");
+    const progEl = $("prog");
+    const runBtn = $("runBtn");
+    const origAudioEl = $("origAudio");
+    const reconAudioEl = $("reconAudio");
+    const origMetaEl = $("origMeta");
+    const reconMetaEl = $("reconMeta");
+    const downloadEl = $("downloadLink");
+    const statsBody = $("statsBody");
+
+    // Runtime state
+    let manifest = null;
+    let codebooks = null; // Float32Array (N * K * D)
+    let codebookSq = null; // Float32Array (N * K)
+    const sessions = {}; // precision -> { enc, dec }
+    let inputWav = null; // Float32Array @ 16kHz mono
+    let inputClipped = false;
+    let inputLabel = "";
+    let mediaRecorder = null;
+    let recordedChunks = [];
+
+    function setStatus(msg, cls = "") {
+      statusEl.textContent = msg;
+      statusEl.className = "status" + (cls ? " " + cls : "");
+    }
+
+    // Parse NumPy .npy (v1.0/v2.0) little-endian float32 array
+    function parseNpyFloat32(buffer) {
+      const bytes = new Uint8Array(buffer);
+      if (bytes[0] !== 0x93 || bytes[1] !== 0x4e || bytes[2] !== 0x55) {
+        throw new Error("Invalid NPY magic header in codebooks.npy");
+      }
+      const major = bytes[6];
+      const view = new DataView(buffer);
+      const headerLen = major === 1 ? view.getUint16(8, true) : view.getUint32(8, true);
+      const offset = (major === 1 ? 10 : 12) + headerLen;
+      return new Float32Array(buffer.slice(offset));
+    }
+
+    async function fetchBuffer(relPath) {
+      const res = await fetch(`${MODEL_BASE}/${relPath}`);
+      if (!res.ok) throw new Error(`Failed to fetch ${relPath}: HTTP ${res.status}`);
+      return res.arrayBuffer();
+    }
+
+    async function ensureBaseAssets() {
+      if (manifest && codebooks) return;
+      setStatus("Downloading manifest.json & codebooks.npy (4 MB)…");
+      const [mRes, cbBuf] = await Promise.all([
+        fetch(`${MODEL_BASE}/manifest.json`),
+        fetchBuffer("codebooks.npy"),
+      ]);
+      if (!mRes.ok) throw new Error(`Failed to load manifest.json: HTTP ${mRes.status}`);
+      manifest = await mRes.json();
+      codebooks = parseNpyFloat32(cbBuf);
+
+      const { N, K, D } = manifest;
+      if (codebooks.length !== N * K * D) {
+        throw new Error(`Codebooks size mismatch: ${codebooks.length} vs ${N * K * D}`);
+      }
+      codebookSq = new Float32Array(N * K);
+      for (let s = 0; s < N; s++) {
+        for (let k = 0; k < K; k++) {
+          let sum = 0;
+          const base = (s * K + k) * D;
+          for (let d = 0; d < D; d++) {
+            const v = codebooks[base + d];
+            sum += v * v;
+          }
+          codebookSq[s * K + k] = sum;
+        }
+      }
+    }
+
+    async function getSessions(precision) {
+      await ensureBaseAssets();
+      if (sessions[precision]) return sessions[precision];
+      const suffix = precision === "int8" ? "_int8" : "";
+      setStatus(`Downloading & compiling ${precision.toUpperCase()} ONNX encoder/decoder…`);
+      const [encBuf, decBuf] = await Promise.all([
+        fetchBuffer(`encoder_step${suffix}.onnx`),
+        fetchBuffer(`decoder_step${suffix}.onnx`),
+      ]);
+      const opts = { executionProviders: ["wasm"] };
+      const [enc, dec] = await Promise.all([
+        ort.InferenceSession.create(encBuf, opts),
+        ort.InferenceSession.create(decBuf, opts),
+      ]);
+      sessions[precision] = { enc, dec };
+      return sessions[precision];
+    }
+
+    // Audio helpers: decode any format -> 16 kHz mono Float32Array (max 10 s)
+    async function decodeTo16kMono(arrayBuffer) {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      try {
+        const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+        const maxFrames = Math.round(MAX_SECONDS * TARGET_SR);
+        const totalFrames = Math.max(1, Math.round(decoded.duration * TARGET_SR));
+        const clipped = totalFrames > maxFrames;
+        const targetFrames = Math.min(totalFrames, maxFrames);
+
+        const offline = new OfflineAudioContext(1, targetFrames, TARGET_SR);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        const ch = rendered.getChannelData(0);
+        const out = new Float32Array(ch.length);
+        for (let i = 0; i < ch.length; i++) {
+          out[i] = Math.max(-1, Math.min(1, ch[i]));
+        }
+        return { wav: out, clipped };
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    function encodeWav16Bit(samples, sampleRate = TARGET_SR) {
+      const n = samples.length;
+      const buf = new ArrayBuffer(44 + n * 2);
+      const v = new DataView(buf);
+      const writeStr = (off, s) => {
+        for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      v.setUint32(4, 36 + n * 2, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      v.setUint32(16, 16, true);
+      v.setUint16(20, 1, true);
+      v.setUint16(22, 1, true);
+      v.setUint32(24, sampleRate, true);
+      v.setUint32(28, sampleRate * 2, true);
+      v.setUint16(32, 2, true);
+      v.setUint16(34, 16, true);
+      writeStr(36, "data");
+      v.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) {
+        const s = Math.max(-1, Math.min(1, samples[i]));
+        v.setInt16(44 + i * 2, Math.round(s * 32767), true);
+      }
+      return new Blob([buf], { type: "audio/wav" });
+    }
+
+    // Mulberry32 deterministic PRNG
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    // RVQ quantize & dequantize (matches runtime/inference.py)
+    function quantizeFrame(zData, activeStages) {
+      const { K, D } = manifest;
+      const residual = new Float32Array(zData);
+      const codes = new Int32Array(activeStages);
+      for (let s = 0; s < activeStages; s++) {
+        let rSq = 0;
+        for (let d = 0; d < D; d++) rSq += residual[d] * residual[d];
+        let bestK = 0;
+        let bestDist = Infinity;
+        const stageOff = s * K * D;
+        const sqOff = s * K;
+        for (let k = 0; k < K; k++) {
+          let dot = 0;
+          const cbOff = stageOff + k * D;
+          for (let d = 0; d < D; d++) dot += residual[d] * codebooks[cbOff + d];
+          const dist = rSq - 2 * dot + codebookSq[sqOff + k];
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestK = k;
+          }
+        }
+        codes[s] = bestK;
+        const bestOff = stageOff + bestK * D;
+        for (let d = 0; d < D; d++) residual[d] -= codebooks[bestOff + d];
+      }
+      return codes;
+    }
+
+    function dequantizeCodes(codes) {
+      const { K, D } = manifest;
+      const zq = new Float32Array(D);
+      for (let s = 0; s < codes.length; s++) {
+        const off = (s * K + codes[s]) * D;
+        for (let d = 0; d < D; d++) zq[d] += codebooks[off + d];
+      }
+      return zq;
+    }
+
+    // Network simulator + Jitter buffer + PLC (matches runtime/transport + runtime/jitter_buffer)
+    function simulateNetwork(packets, { lossRate, burstEnabled, jitterMs, reorderProb, seed, frameMs }) {
+      const rng = mulberry32(seed);
+      const burstProb = burstEnabled ? 0.03 : 0.0;
+      const burstLen = burstEnabled ? 4 : 0;
+      let burstRem = 0;
+      const arrivals = [];
+
+      for (let i = 0; i < packets.length; i++) {
+        if (burstRem > 0) { burstRem--; continue; }
+        if (burstLen > 0 && burstProb > 0 && rng() < burstProb) {
+          burstRem = burstLen - 1;
+          continue;
+        }
+        if (lossRate > 0 && rng() < lossRate) continue;
+        const jitter = jitterMs > 0 ? rng() * jitterMs : 0;
+        const extraReorder = reorderProb > 0 && rng() < reorderProb ? 25 + rng() * 20 : 0;
+        arrivals.push({
+          deliveryMs: i * frameMs + jitter + extraReorder,
+          pkt: packets[i],
+        });
+      }
+      arrivals.sort((a, b) => a.deliveryMs - b.deliveryMs);
+      return arrivals;
+    }
+
+    function seqDiff(a, b) {
+      const d = (a - b) & 0xffff;
+      return d >= 0x8000 ? d - 0x10000 : d;
+    }
+
+    class JitterBuffer {
+      constructor(targetDepth = 3, capacity = 64) {
+        this.targetDepth = targetDepth;
+        this.capacity = capacity;
+        this.slots = new Array(capacity).fill(null);
+        this.nextSeq = null;
+        this.started = false;
+        this.droppedLate = 0;
+        this.droppedDuplicate = 0;
+        this.droppedOverflow = 0;
+      }
+      insert(pkt) {
+        const seq = pkt.seq & 0xffff;
+        if (this.nextSeq === null) {
+          this.nextSeq = seq;
+        } else if (!this.started && seqDiff(seq, this.nextSeq) < 0) {
+          if (seqDiff(this.nextSeq, seq) < this.capacity) this.nextSeq = seq;
+        }
+        const delta = seqDiff(seq, this.nextSeq);
+        if (delta < 0) { this.droppedLate++; return; }
+        if (delta >= this.capacity) { this.droppedOverflow++; return; }
+        const idx = seq % this.capacity;
+        if (this.slots[idx] && this.slots[idx].seq === seq) {
+          this.droppedDuplicate++;
+          return;
+        }
+        this.slots[idx] = pkt;
+      }
+      popNext() {
+        if (this.nextSeq === null) return null;
+        this.started = true;
+        const seq = this.nextSeq;
+        const idx = seq % this.capacity;
+        const pkt = this.slots[idx];
+        this.nextSeq = (seq + 1) & 0xffff;
+        if (pkt && pkt.seq === seq) {
+          this.slots[idx] = null;
+          return pkt;
+        }
+        return null;
+      }
+    }
+
+    function makeFadeEnvelope(frameSize, lossIdx, maxRepeats = 3) {
+      const env = new Float32Array(frameSize);
+      if (lossIdx > maxRepeats) return env;
+      const gStart = (maxRepeats - (lossIdx - 1)) / maxRepeats;
+      const gEnd = (maxRepeats - lossIdx) / maxRepeats;
+      const denom = Math.max(1, frameSize - 1);
+      for (let i = 0; i < frameSize; i++) env[i] = gStart + (gEnd - gStart) * (i / denom);
+      return env;
+    }
+
+    function initZeroStates(shapes) {
+      return shapes.map((shape) => {
+        const total = shape.reduce((a, b) => a * b, 1);
+        return new ort.Tensor("float32", new Float32Array(total), shape);
+      });
+    }
+
+    function percentile(sorted, p) {
+      if (!sorted.length) return 0;
+      const pos = (p / 100) * (sorted.length - 1);
+      const lo = Math.floor(pos);
+      const hi = Math.ceil(pos);
+      return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+    }
+
+    // Waveform + 64-bin Log-Mel Spectrogram plots (pure JS Canvas)
+    function drawWaveform(canvas, samples) {
+      const ctx = canvas.getContext("2d");
+      const { width: w, height: h } = canvas;
+      ctx.fillStyle = "#090d1a";
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "#1e2c4d";
+      ctx.beginPath();
+      ctx.moveTo(0, h / 2);
+      ctx.lineTo(w, h / 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#5aa0ff";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      const step = Math.max(1, Math.floor(samples.length / w));
+      for (let x = 0; x < w; x++) {
+        const start = Math.floor((x / w) * samples.length);
+        let mn = 1, mx = -1;
+        for (let i = start; i < Math.min(samples.length, start + step); i++) {
+          const v = samples[i];
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+        const y1 = ((1 - mx) / 2) * h;
+        const y2 = ((1 - mn) / 2) * h;
+        ctx.moveTo(x + 0.5, y1);
+        ctx.lineTo(x + 0.5, Math.max(y1 + 1, y2));
+      }
+      ctx.stroke();
+    }
+
+    // Radix-2 FFT (power-of-2 length)
+    function fftMag(frame) {
+      const n = frame.length;
+      const re = new Float32Array(frame);
+      const im = new Float32Array(n);
+      for (let i = 1, j = 0; i < n; i++) {
+        let bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { const tmp = re[i]; re[i] = re[j]; re[j] = tmp; }
+      }
+      for (let len = 2; len <= n; len <<= 1) {
+        const ang = (-2 * Math.PI) / len;
+        const wLenRe = Math.cos(ang);
+        const wLenIm = Math.sin(ang);
+        for (let i = 0; i < n; i += len) {
+          let wRe = 1, wIm = 0;
+          const half = len >> 1;
+          for (let j = 0; j < half; j++) {
+            const uRe = re[i + j], uIm = im[i + j];
+            const vRe = re[i + j + half] * wRe - im[i + j + half] * wIm;
+            const vIm = re[i + j + half] * wIm + im[i + j + half] * wRe;
+            re[i + j] = uRe + vRe;
+            im[i + j] = uIm + vIm;
+            re[i + j + half] = uRe - vRe;
+            im[i + j + half] = uIm - vIm;
+            const nextRe = wRe * wLenRe - wIm * wLenIm;
+            wIm = wRe * wLenIm + wIm * wLenRe;
+            wRe = nextRe;
+          }
+        }
+      }
+      const bins = (n >> 1) + 1;
+      const mag = new Float32Array(bins);
+      for (let k = 0; k < bins; k++) mag[k] = Math.hypot(re[k], im[k]) / n;
+      return mag;
+    }
+
+    let cachedMelFb = null;
+    function getMelFilterbank(sr = TARGET_SR, nFft = 512, nMels = 64) {
+      if (cachedMelFb) return cachedMelFb;
+      const fMax = sr / 2;
+      const melMax = 2595 * Math.log10(1 + fMax / 700);
+      const bins = [];
+      for (let i = 0; i < nMels + 2; i++) {
+        const mel = (melMax * i) / (nMels + 1);
+        const hz = 700 * (Math.pow(10, mel / 2595) - 1);
+        bins.push(Math.floor(((nFft + 1) * hz) / sr));
+      }
+      const nBins = (nFft >> 1) + 1;
+      const fb = Array.from({ length: nMels }, () => new Float32Array(nBins));
+      for (let m = 1; m <= nMels; m++) {
+        const l = bins[m - 1], c = bins[m], r = bins[m + 1];
+        for (let k = l; k < c; k++) if (c > l) fb[m - 1][k] = (k - l) / (c - l);
+        for (let k = c; k < r; k++) if (r > c) fb[m - 1][k] = (r - k) / (r - c);
+      }
+      cachedMelFb = fb;
+      return fb;
+    }
+
+    function magmaColor(t) {
+      const x = Math.max(0, Math.min(1, t));
+      const stops = [
+        [0.0, 0, 0, 4],
+        [0.25, 59, 15, 112],
+        [0.5, 140, 41, 129],
+        [0.75, 222, 73, 104],
+        [0.9, 254, 159, 109],
+        [1.0, 252, 253, 191],
+      ];
+      for (let i = 0; i < stops.length - 1; i++) {
+        const [t0, r0, g0, b0] = stops[i];
+        const [t1, r1, g1, b1] = stops[i + 1];
+        if (x <= t1) {
+          const f = (x - t0) / (t1 - t0);
+          return [
+            Math.round(r0 + (r1 - r0) * f),
+            Math.round(g0 + (g1 - g0) * f),
+            Math.round(b0 + (b1 - b0) * f),
+          ];
+        }
+      }
+      return [252, 253, 191];
+    }
+
+    function drawLogMel(canvas, samples) {
+      const ctx = canvas.getContext("2d");
+      const { width: w, height: h } = canvas;
+      const nFft = 512, hop = 160, nMels = 64;
+      const fb = getMelFilterbank(TARGET_SR, nFft, nMels);
+      const hann = new Float32Array(nFft);
+      for (let i = 0; i < nFft; i++) hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (nFft - 1)));
+
+      const numFrames = Math.max(1, Math.floor((samples.length - nFft) / hop) + 1);
+      const spec = new Float32Array(numFrames * nMels);
+      const buf = new Float32Array(nFft);
+      let mxDb = -80;
+
+      for (let f = 0; f < numFrames; f++) {
+        const off = f * hop;
+        for (let i = 0; i < nFft; i++) buf[i] = (samples[off + i] || 0) * hann[i];
+        const mag = fftMag(buf);
+        for (let m = 0; m < nMels; m++) {
+          let sum = 0;
+          const row = fb[m];
+          for (let k = 0; k < mag.length; k++) sum += row[k] * mag[k];
+          const db = 20 * Math.log10(Math.max(sum, 1e-6));
+          spec[f * nMels + m] = db;
+          if (db > mxDb) mxDb = db;
+        }
+      }
+
+      const minDb = mxDb - 75;
+      const img = ctx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        const m = Math.min(nMels - 1, Math.floor(((h - 1 - y) / h) * nMels));
+        for (let x = 0; x < w; x++) {
+          const f = Math.min(numFrames - 1, Math.floor((x / w) * numFrames));
+          const norm = (spec[f * nMels + m] - minDb) / 75;
+          const [r, g, b] = magmaColor(norm);
+          const idx = (y * w + x) * 4;
+          img.data[idx] = r;
+          img.data[idx + 1] = g;
+          img.data[idx + 2] = b;
+          img.data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+    }
+
+    // Load input audio helper
+    function setInputAudio(wav, clipped, label) {
+      inputWav = wav;
+      inputClipped = clipped;
+      inputLabel = label;
+      const blob = encodeWav16Bit(wav, TARGET_SR);
+      origAudioEl.src = URL.createObjectURL(blob);
+      const dur = (wav.length / TARGET_SR).toFixed(2);
+      origMetaEl.textContent = `${label} (${dur} s${clipped ? ", capped" : ""})`;
+      drawWaveform($("origWave"), wav);
+      drawLogMel($("origSpec"), wav);
+      if (manifest) runBtn.disabled = false;
+    }
+
+    async function loadExample(idx) {
+      try {
+        setStatus(`Loading example_${idx}.wav…`);
+        const buf = await fetchBuffer(`examples/example_${idx}.wav`);
+        const { wav, clipped } = await decodeTo16kMono(buf);
+        setInputAudio(wav, clipped, `example_${idx}.wav`);
+        setStatus(`Loaded example_${idx}.wav — ready to run.`, "ok");
+      } catch (err) {
+        setStatus(`Error loading example: ${err.message}`, "err");
+      }
+    }
+
+    // Main streaming pipeline
+    async function runPipeline() {
+      if (!inputWav) return;
+      runBtn.disabled = true;
+      progEl.hidden = false;
+      progEl.value = 0;
+
+      try {
+        const activeStages = parseInt($("stages").value, 10);
+        const lossRate = parseFloat($("lossPct").value) / 100.0;
+        const burstEnabled = $("burst").checked;
+        const jitterMs = parseFloat($("jitterMs").value);
+        const reorderProb = parseFloat($("reorderPct").value) / 100.0;
+        const plcMode = $("plcMode").value;
+        const precision = $("precision").value;
+        const seed = parseInt($("seed").value, 10) || 42;
+
+        const { enc, dec } = await getSessions(precision);
+        const hop = manifest.hop;
+        const D = manifest.D;
+        const frameMs = (hop / manifest.sample_rate) * 1000.0;
+        const origLen = inputWav.length;
+        const numFrames = Math.ceil(origLen / hop);
+        const padded = new Float32Array(numFrames * hop);
+        padded.set(inputWav);
+
+        let encStates = initZeroStates(manifest.encoder_state_shapes);
+        let decStates = initZeroStates(manifest.decoder_state_shapes);
+        const encIn = enc.inputNames;
+        const encOut = enc.outputNames;
+        const decIn = dec.inputNames;
+        const decOut = dec.outputNames;
+
+        // 1. Encode + RVQ quantize frame-by-frame
+        setStatus(`Encoding ${numFrames} frames (${precision.toUpperCase()})…`);
+        const packets = [];
+        let encodeMsTotal = 0;
+
+        for (let i = 0; i < numFrames; i++) {
+          const chunk = padded.subarray(i * hop, (i + 1) * hop);
+          const feed = { [encIn[0]]: new ort.Tensor("float32", chunk, [1, 1, hop]) };
+          for (let s = 0; s < encStates.length; s++) feed[encIn[s + 1]] = encStates[s];
+
+          const t0 = performance.now();
+          const res = await enc.run(feed);
+          const zData = res[encOut[0]].data;
+          encStates = encOut.slice(1).map((name) => res[name]);
+          const codes = quantizeFrame(zData, activeStages);
+          encodeMsTotal += performance.now() - t0;
+
+          packets.push({ seq: i & 0xffff, timestamp: i, codes });
+          if (i % 8 === 0) {
+            progEl.value = Math.round((i / numFrames) * 50);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        // 2. Network simulation + Jitter Buffer + PLC + Decode
+        setStatus(`Simulating network & decoding ${numFrames} frames…`);
+        const arrivals = simulateNetwork(packets, {
+          lossRate, burstEnabled, jitterMs, reorderProb, seed, frameMs,
+        });
+        const jb = new JitterBuffer(3, 64);
+        const playoutOffsetMs = jb.targetDepth * frameMs;
+        let arrivalIdx = 0;
+
+        const outPadded = new Float32Array(numFrames * hop);
+        let decodeMsTotal = 0;
+        let framesDecoded = 0;
+        let plcCount = 0;
+        let consecutiveLosses = 0;
+        let lastGoodAudio = new Float32Array(hop);
+        let lastOutput = new Float32Array(hop);
+        let lastLatent = new Float32Array(D);
+        const delaysMs = [];
+        const encAvgMs = encodeMsTotal / numFrames;
+
+        async function decodeLatent(latentArr) {
+          const feed = { [decIn[0]]: new ort.Tensor("float32", latentArr, [1, D, 1]) };
+          for (let s = 0; s < decStates.length; s++) feed[decIn[s + 1]] = decStates[s];
+          const res = await dec.run(feed);
+          decStates = decOut.slice(1).map((name) => res[name]);
+          return new Float32Array(res[decOut[0]].data);
+        }
+
+        for (let tick = 0; tick < numFrames; tick++) {
+          const nowMs = playoutOffsetMs + tick * frameMs;
+          while (arrivalIdx < arrivals.length && arrivals[arrivalIdx].deliveryMs <= nowMs) {
+            jb.insert(arrivals[arrivalIdx].pkt);
+            arrivalIdx++;
+          }
+
+          const popped = jb.popNext();
+          const t0 = performance.now();
+          let frame;
+
+          if (!popped) {
+            plcCount++;
+            consecutiveLosses++;
+            if (plcMode === "off") {
+              frame = new Float32Array(hop);
+            } else if (plcMode === "v1") {
+              if (consecutiveLosses > 3) {
+                frame = new Float32Array(hop);
+              } else {
+                const env = makeFadeEnvelope(hop, consecutiveLosses, 3);
+                frame = new Float32Array(hop);
+                for (let j = 0; j < hop; j++) frame[j] = lastGoodAudio[j] * env[j];
+              }
+            } else {
+              // v2 latent repeat
+              if (consecutiveLosses > 3) {
+                await decodeLatent(new Float32Array(D));
+                frame = new Float32Array(hop);
+              } else {
+                const damp = Math.pow(0.75, consecutiveLosses);
+                const damped = new Float32Array(D);
+                for (let d = 0; d < D; d++) damped[d] = lastLatent[d] * damp;
+                const decoded = await decodeLatent(damped);
+                const env = makeFadeEnvelope(hop, consecutiveLosses, 3);
+                frame = new Float32Array(hop);
+                for (let j = 0; j < hop; j++) frame[j] = decoded[j] * env[j];
+              }
+            }
+            lastOutput = frame;
+          } else {
+            const zq = dequantizeCodes(popped.codes);
+            const audio = await decodeLatent(zq);
+            const decMs = performance.now() - t0;
+            frame = audio;
+            if (plcMode === "v1" && consecutiveLosses > 0) {
+              const n = Math.min(32, hop);
+              frame = new Float32Array(audio);
+              for (let j = 0; j < n; j++) {
+                const w = j / (n - 1);
+                frame[j] = (1 - w) * lastOutput[hop - n + j] + w * audio[j];
+              }
+            }
+            consecutiveLosses = 0;
+            lastGoodAudio = audio;
+            lastOutput = frame;
+            lastLatent = zq;
+            framesDecoded++;
+            delaysMs.push(frameMs + (nowMs - popped.timestamp * frameMs) + encAvgMs + decMs);
+          }
+
+          decodeMsTotal += performance.now() - t0;
+          outPadded.set(frame, tick * hop);
+
+          if (tick % 8 === 0) {
+            progEl.value = 50 + Math.round((tick / numFrames) * 50);
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        }
+
+        const recon = outPadded.subarray(0, origLen);
+        const wavBlob = encodeWav16Bit(recon, TARGET_SR);
+        const url = URL.createObjectURL(wavBlob);
+        reconAudioEl.src = url;
+        downloadEl.href = url;
+        downloadEl.hidden = false;
+        reconMetaEl.textContent = `${(recon.length / TARGET_SR).toFixed(2)} s (${precision.toUpperCase()})`;
+
+        drawWaveform($("reconWave"), recon);
+        drawLogMel($("reconSpec"), recon);
+
+        delaysMs.sort((a, b) => a - b);
+        const bitrate = (activeStages * manifest.bits_per_code * (manifest.sample_rate / hop)) / 1000;
+        const encRtf = (encodeMsTotal / numFrames) / frameMs;
+        const decRtf = (decodeMsTotal / numFrames) / frameMs;
+        const rows = [
+          ["Bitrate", `${bitrate.toFixed(1)} kbps (${activeStages} RVQ stages)`],
+          ["Precision / PLC", `${precision.toUpperCase()} / ${plcMode}`],
+          ["Encode RTF (Browser WASM)", `${encRtf.toFixed(3)} (${(encodeMsTotal / numFrames).toFixed(2)} ms/frame)`],
+          ["Decode RTF (Browser WASM)", `${decRtf.toFixed(3)} (${(decodeMsTotal / numFrames).toFixed(2)} ms/frame)`],
+          ["Simulated Codec Delay", `p50 ${percentile(delaysMs, 50).toFixed(1)} ms / p95 ${percentile(delaysMs, 95).toFixed(1)} ms`],
+          ["Frames (sent / decoded / PLC)", `${numFrames} / ${framesDecoded} / ${plcCount}`],
+          ["Dropped (late / dup / overflow)", `${jb.droppedLate} / ${jb.droppedDuplicate} / ${jb.droppedOverflow}`],
+          ["Input Clip", `${inputLabel}${inputClipped ? " (capped at 10 s)" : ""}`],
+        ];
+        statsBody.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+        progEl.value = 100;
+        setStatus(`Done! Processed ${numFrames} frames in browser WASM.`, "ok");
+      } catch (err) {
+        console.error(err);
+        setStatus(`Error: ${err.message}`, "err");
+      } finally {
+        runBtn.disabled = false;
+      }
+    }
+
+    // Event wiring
+    $("stages").addEventListener("input", (e) => {
+      const s = parseInt(e.target.value, 10);
+      $("stagesVal").textContent = `${s} (${(s * 0.5).toFixed(1)} kbps)`;
+    });
+    $("lossPct").addEventListener("input", (e) => ($("lossVal").textContent = `${e.target.value}%`));
+    $("jitterMs").addEventListener("input", (e) => ($("jitterVal").textContent = `${e.target.value} ms`));
+    $("reorderPct").addEventListener("input", (e) => ($("reorderVal").textContent = `${e.target.value}%`));
+
+    $("ex1Btn").addEventListener("click", () => loadExample(1));
+    $("ex2Btn").addEventListener("click", () => loadExample(2));
+    $("ex3Btn").addEventListener("click", () => loadExample(3));
+
+    $("fileInput").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        setStatus(`Decoding ${file.name}…`);
+        const { wav, clipped } = await decodeTo16kMono(await file.arrayBuffer());
+        setInputAudio(wav, clipped, file.name);
+        setStatus(`Loaded ${file.name} — ready to run.`, "ok");
+      } catch (err) {
+        setStatus(`Could not decode audio: ${err.message}`, "err");
+      }
+    });
+
+    $("recBtn").addEventListener("click", async () => {
+      const btn = $("recBtn");
+      if (mediaRecorder && mediaRecorder.state === "recording") {
+        mediaRecorder.stop();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recordedChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+        mediaRecorder.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          btn.textContent = "● Record Mic";
+          btn.classList.remove("recording");
+          try {
+            const blob = new Blob(recordedChunks);
+            const { wav, clipped } = await decodeTo16kMono(await blob.arrayBuffer());
+            setInputAudio(wav, clipped, "mic_recording");
+            setStatus("Microphone clip recorded — ready to run.", "ok");
+          } catch (err) {
+            setStatus(`Mic decode failed: ${err.message}`, "err");
+          }
+        };
+        mediaRecorder.start();
+        btn.textContent = "■ Stop Recording";
+        btn.classList.add("recording");
+        setStatus("Recording from microphone (auto-stops at 10 s)…");
+        setTimeout(() => {
+          if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+        }, MAX_SECONDS * 1000);
+      } catch (err) {
+        setStatus(`Microphone access denied: ${err.message}`, "err");
+      }
+    });
+
+    runBtn.addEventListener("click", runPipeline);
+
+    // Boot: preload manifest, codebooks, INT8 ONNX sessions, and example_1.wav
+    (async () => {
+      try {
+        await getSessions("int8");
+        await loadExample(1);
+        runBtn.disabled = false;
+      } catch (err) {
+        console.error(err);
+        setStatus(`Startup error: ${err.message}`, "err");
+      }
+    })();
+  </script>
+</body>
+</html>

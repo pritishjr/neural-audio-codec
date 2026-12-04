@@ -46,9 +46,12 @@ def test_readme_has_valid_hf_space_frontmatter() -> None:
     parts = text.split("---\n", 2)
     assert len(parts) == 3
     meta = yaml.safe_load(parts[1])
-    assert meta["sdk"] == "gradio"
-    assert meta["app_file"] == "app.py"
-    assert str(meta["python_version"]) == "3.13"
+    assert meta["sdk"] == "static"
+    assert meta["app_file"] == "index.html"
+
+    html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
+    assert "onnxruntime-web" in html
+    assert "pritishjr/stream-vq" in html
 
 
 def test_space_inference_handler_headless_int8_and_fp32(tmp_path: Path) -> None:
