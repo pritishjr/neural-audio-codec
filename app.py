@@ -355,4 +355,4 @@ def build_demo(artifact_dir: str | Path | None = None) -> Any:
 
 
 if __name__ == "__main__":
-    build_demo().launch()
+    build_demo().launch(ssr_mode=False)
