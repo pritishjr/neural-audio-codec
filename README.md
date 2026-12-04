@@ -1,4 +1,5 @@
-# Stream-VQ
+<a href="https://git.io/typing-svg"><img src="https://readme-typing-svg.demolab.com?font=Honk&size=40&pause=1000&color=F7F514&width=435&lines=Stream-VQ" alt="Typing SVG" /></a>
+
 
 **A strictly causal `16 kHz` neural speech codec (`0.5–4.0 kbps`, `20 ms` frames) with a PyTorch-free ONNX Runtime stack, bit-packed UDP transport, jitter buffer, packet-loss concealment, and an in-browser WebAssembly demo.**
 
