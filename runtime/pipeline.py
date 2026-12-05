@@ -602,6 +602,7 @@ def run_live_loopback(
                 for _ in range(total_frames - 1):
                     if not demand.acquire(timeout=0.5):
                         receiver.underruns += 1
+                        continue
                     play_queue.put(receiver.decode_next_slot(), timeout=0.5)
                 demand.acquire(timeout=0.5)
     finally:

@@ -4,6 +4,9 @@ import json
 import math
 import subprocess
 import sys
+import threading
+import time
+import types
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,7 @@ from runtime.pipeline import (
     PipelineConfig,
     StreamReceiver,
     read_wav_mono_16k,
+    run_live_loopback,
     run_simulated_loopback,
     run_udp_loopback,
     write_wav_mono_16k,
@@ -243,3 +247,79 @@ def test_receiver_prime_timeout_counts_underrun() -> None:
     assert audio.size == 960
     assert ts == {}
     assert receiver.underruns >= 1
+
+
+def test_run_live_loopback_with_mocked_sounddevice(
+    exported_onnx_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played_frames: list[np.ndarray] = []
+
+    class _FakeStream:
+        def __init__(
+            self,
+            *,
+            samplerate: int,
+            channels: int,
+            dtype: str,
+            blocksize: int,
+            callback: Any,
+            is_input: bool,
+        ) -> None:
+            self._blocksize = blocksize
+            self._channels = channels
+            self._callback = callback
+            self._is_input = is_input
+            self._stop = threading.Event()
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+
+        def _loop(self) -> None:
+            idx = 0
+            while not self._stop.is_set():
+                buf = np.zeros((self._blocksize, self._channels), dtype=np.float32)
+                if self._is_input:
+                    buf[:, 0] = 0.1 * math.sin(idx)
+                    self._callback(buf, self._blocksize, None, None)
+                else:
+                    self._callback(buf, self._blocksize, None, None)
+                    played_frames.append(buf[:, 0].copy())
+                idx += 1
+                time.sleep(0.005)
+
+        def __enter__(self) -> "_FakeStream":
+            self._thread.start()
+            return self
+
+        def __exit__(self, *_exc: Any) -> None:
+            self._stop.set()
+            self._thread.join(timeout=1.0)
+
+    fake_sd = types.ModuleType("sounddevice")
+    fake_sd.InputStream = lambda **kw: _FakeStream(is_input=True, **kw)  # type: ignore[attr-defined]
+    fake_sd.OutputStream = lambda **kw: _FakeStream(is_input=False, **kw)  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sounddevice", fake_sd)
+
+    stats = run_live_loopback(
+        exported_onnx_dir,
+        duration_s=0.2,  # 10 frames @ 20 ms
+        config=PipelineConfig(jitter_depth=2, plc_mode="v2", precision="int8"),
+    )
+    assert stats.frames_played == 10
+    assert stats.frames_sent >= 10
+    assert stats.frames_decoded > 0
+    assert stats.parse_errors == 0
+    assert len(played_frames) >= 10
+    assert all(np.isfinite(frame).all() for frame in played_frames)
+
+    # Stalled speaker callback must count underruns instead of raising queue.Full.
+    class _StalledOutputStream(_FakeStream):
+        def _loop(self) -> None:
+            self._stop.wait()
+
+    fake_sd.OutputStream = lambda **kw: _StalledOutputStream(is_input=False, **kw)  # type: ignore[attr-defined]
+    stalled = run_live_loopback(
+        exported_onnx_dir,
+        duration_s=0.10,  # 5 frames -> 4 loop iterations > play_queue maxsize=4
+        config=PipelineConfig(jitter_depth=2, plc_mode="v2", precision="int8"),
+    )
+    assert stalled.underruns >= 4
