@@ -35,7 +35,6 @@ jobs:
       - run: |
           uv run --no-sync python -c "import runtime"
           uv run --no-sync python -c "import importlib.util; assert importlib.util.find_spec('torch') is None"
-          uv run --no-sync python -c "import re; pkgs={re.split(r'[<>=!~;\\s]', l.strip(), 1)[0].lower() for l in open('requirements.txt') if l.strip() and not l.strip().startswith('#')}; assert not ({'torch','torchaudio','sounddevice'} & pkgs)"
           uv run --no-sync --with pytest pytest tests/unit/test_runtime_isolation.py tests/unit/test_packetizer.py tests/network/
 
   docker-runtime:

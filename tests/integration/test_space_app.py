@@ -1,43 +1,23 @@
-import ast
-import math
+import io
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 import yaml
 
-import app as space_app
-from rvq_codec.export.onnx_export import export_codec_to_onnx
-from rvq_codec.export.quantize_weights import quantize_exported_dir
-from rvq_codec.models.codec import Codec
+from runtime.jitter_buffer.plc import create_plc
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-FORBIDDEN_IMPORTS = {"torch", "torchaudio", "rvq_codec", "sounddevice"}
 
 
-def test_app_has_zero_torch_or_sounddevice_imports() -> None:
-    tree = ast.parse((REPO_ROOT / "app.py").read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".")[0] not in FORBIDDEN_IMPORTS
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            assert node.module.split(".")[0] not in FORBIDDEN_IMPORTS
-
-
-def test_space_requirements_exclude_torch_and_sounddevice() -> None:
-    lines = [
-        line.strip()
-        for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    ]
-    pkg_names = {re.split(r"[<>=!~;\[\s]", line, maxsplit=1)[0].lower() for line in lines}
-    assert "torch" not in pkg_names
-    assert "torchaudio" not in pkg_names
-    assert "sounddevice" not in pkg_names
-    assert {"gradio", "numpy", "onnxruntime", "scipy", "matplotlib", "huggingface_hub"} <= pkg_names
+def _extract_module_script(html: str) -> str:
+    match = re.search(r'<script type="module">(.*?)</script>', html, re.DOTALL)
+    assert match is not None, "Missing <script type='module'> block in index.html"
+    return match.group(1)
 
 
 def test_space_deploy_and_static_index_config() -> None:
@@ -51,57 +31,137 @@ def test_space_deploy_and_static_index_config() -> None:
     html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
     assert "onnxruntime-web" in html
     assert "pritishjr/stream-vq" in html
+    assert "innerHTML" not in html
 
 
-def test_space_inference_handler_headless_int8_and_fp32(tmp_path: Path) -> None:
-    torch.manual_seed(0)
-    codec = Codec(
-        channels=8,
-        latent_dim=16,
-        strides=(2, 4, 5, 8),
-        dilations=(1, 3),
-        num_stages=8,
-        num_embeddings=32,
-    ).eval()
-    art_dir = tmp_path / "onnx_space"
-    export_codec_to_onnx(codec, art_dir, checkpoint_commit="space123")
-    quantize_exported_dir(art_dir)
+def test_static_space_js_syntax_and_core_parity() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
 
-    pool = space_app.RuntimePool(art_dir, num_threads=1)
+    html = (REPO_ROOT / "index.html").read_text(encoding="utf-8")
+    script = _extract_module_script(html)
 
-    # 1. Verify stereo 48 kHz >10 s audio downmixes, resamples to 16 kHz, and caps at 10 s.
-    t_long = np.arange(int(48000 * 10.5), dtype=np.float32) / 48000.0
-    stereo_long = np.stack([0.2 * np.sin(2 * math.pi * 220 * t_long)] * 2, axis=1)
-    wav_16k, clipped = space_app.preprocess_audio(48000, stereo_long)
-    assert clipped is True
-    assert wav_16k.shape == (160000,)
-    assert wav_16k.dtype == np.float32
+    # 1. Verify full browser <script type="module"> parses cleanly with Node.
+    syntax = subprocess.run(
+        [node, "--input-type=module", "--check"],
+        input=script,
+        text=True,
+        capture_output=True,
+    )
+    assert syntax.returncode == 0, f"index.html JS syntax error:\n{syntax.stderr}"
 
-    # 2. Run headless inference for int8 and fp32 on a 0.6 s 48 kHz stereo int16 clip.
-    t_short = np.arange(int(48000 * 0.6), dtype=np.float32) / 48000.0
-    mono = (0.3 * np.sin(2 * math.pi * 260 * t_short) * 32767.0).astype(np.int16)
-    stereo_i16 = np.stack([mono, mono], axis=1)
+    # 2. Extract pure math/transport functions (no DOM/WASM) and verify parity against Python.
+    start = script.index("function parseNpyFloat32")
+    end = script.index("function initZeroStates")
+    pure_js = script[start:end]
 
-    for precision in ("int8", "fp32"):
-        (sr_out, pcm_out), md, fig = space_app.run_inference(
-            (48000, stereo_i16),
-            stages=4,
-            loss_pct=5.0,
-            burst_enabled=True,
-            jitter_ms=10.0,
-            reorder_pct=5.0,
-            plc_mode="v2",
-            precision=precision,
-            seed=42,
-            pool=pool,
-            include_plot=False,
-        )
-        assert sr_out == 16000
-        assert pcm_out.dtype == np.int16
-        assert pcm_out.shape == (9600,)
-        assert fig is None
-        assert "1.0 kbps" in md  # 4 stages * 5 bits (K=32) * 50 Hz = 1.0 kbps
-        assert precision.upper() in md
+    rng = np.random.default_rng(7)
+    n_stages, k_codes, dim = 4, 16, 8
+    cb = rng.standard_normal((n_stages, k_codes, dim)).astype(np.float32)
+    z = rng.standard_normal(dim).astype(np.float32)
 
-    with pytest.raises(ValueError, match="record or upload"):
-        space_app.run_inference(None, pool=pool, include_plot=False)
+    # Compute Python RVQ reference.
+    residual = z.copy()
+    py_codes: list[int] = []
+    py_zq = np.zeros(dim, dtype=np.float32)
+    for s in range(n_stages):
+        dists = np.sum((cb[s] - residual[None, :]) ** 2, axis=1)
+        idx = int(np.argmin(dists))
+        py_codes.append(idx)
+        py_zq += cb[s, idx]
+        residual -= cb[s, idx]
+
+    npy_buf = io.BytesIO()
+    np.save(npy_buf, cb)
+    npy_bytes = list(npy_buf.getvalue())
+
+    harness = """
+const vm = require("vm");
+const payload = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const ctx = {
+  manifest: { N: payload.N, K: payload.K, D: payload.D },
+  codebooks: null,
+  codebookSq: null,
+  Uint8Array, Int32Array, Float32Array, DataView, ArrayBuffer, Math, Array, Number, Infinity, Error,
+};
+vm.runInNewContext(payload.pureJs + "\\nthis.JitterBuffer = JitterBuffer;", ctx);
+const npyArr = new Uint8Array(payload.npyBytes);
+ctx.codebooks = ctx.parseNpyFloat32(npyArr.buffer);
+ctx.codebookSq = new Float32Array(payload.N * payload.K);
+for (let s = 0; s < payload.N; s++) {
+  for (let k = 0; k < payload.K; k++) {
+    let sum = 0;
+    const base = (s * payload.K + k) * payload.D;
+    for (let d = 0; d < payload.D; d++) sum += ctx.codebooks[base + d] ** 2;
+    ctx.codebookSq[s * payload.K + k] = sum;
+  }
+}
+const codes = Array.from(ctx.quantizeFrame(new Float32Array(payload.z), payload.N));
+const zq = Array.from(ctx.dequantizeCodes(codes));
+const fades = [1, 2, 3, 4].map((k) => Array.from(ctx.makeFadeEnvelope(320, k, 3)));
+
+// JitterBuffer uint16 wrap-around, duplicate, late, and overflow checks.
+const jb = new ctx.JitterBuffer(3, 8);
+jb.insert({ seq: 65534 });
+jb.insert({ seq: 65535 });
+jb.insert({ seq: 0 });
+jb.insert({ seq: 0 }); // duplicate
+jb.insert({ seq: 1 });
+jb.insert({ seq: 10 }); // overflow (delta >= 8)
+const popped = [jb.popNext()?.seq, jb.popNext()?.seq, jb.popNext()?.seq, jb.popNext()?.seq];
+jb.insert({ seq: 65535 }); // late
+
+const pkts = Array.from({ length: 40 }, (_, i) => ({ seq: i, timestamp: i, codes: [0] }));
+const simA = ctx.simulateNetwork(pkts, {
+  lossRate: 0.15, burstEnabled: false, jitterMs: 10, reorderProb: 0.1, seed: 42, frameMs: 20,
+});
+const simB = ctx.simulateNetwork(pkts, {
+  lossRate: 0.15, burstEnabled: false, jitterMs: 10, reorderProb: 0.1, seed: 42, frameMs: 20,
+});
+
+process.stdout.write(JSON.stringify({
+  codes,
+  zq,
+  fades,
+  jb: {
+    popped,
+    droppedLate: jb.droppedLate,
+    droppedDuplicate: jb.droppedDuplicate,
+    droppedOverflow: jb.droppedOverflow,
+  },
+  simDeterministic: JSON.stringify(simA) === JSON.stringify(simB),
+  simDropped: pkts.length - simA.length,
+}));
+"""
+    proc = subprocess.run(
+        [node, "-e", harness],
+        input=json.dumps(
+            {
+                "pureJs": pure_js,
+                "N": n_stages,
+                "K": k_codes,
+                "D": dim,
+                "npyBytes": npy_bytes,
+                "z": z.tolist(),
+            }
+        ),
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, f"index.html JS parity harness failed:\n{proc.stderr}"
+    out = json.loads(proc.stdout)
+
+    assert out["codes"] == py_codes
+    assert np.allclose(out["zq"], py_zq, atol=1e-6)
+
+    plc = create_plc("v1", frame_size=320, max_repeats=3)
+    for k, js_fade in enumerate(out["fades"], start=1):
+        assert np.allclose(js_fade, plc._fade_envelope(k), atol=1e-6)
+
+    assert out["jb"]["popped"] == [65534, 65535, 0, 1]
+    assert out["jb"]["droppedDuplicate"] == 1
+    assert out["jb"]["droppedOverflow"] == 1
+    assert out["jb"]["droppedLate"] == 1
+    assert out["simDeterministic"] is True
+    assert out["simDropped"] > 0

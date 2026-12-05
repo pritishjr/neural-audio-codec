@@ -1,8 +1,8 @@
 .PHONY: lint test test-runtime train export
 
 lint:
-	uv run ruff check src runtime scripts tests app.py
-	uv run mypy src runtime scripts app.py
+	uv run ruff check src runtime scripts tests
+	uv run mypy src runtime scripts
 
 test:
 	uv run pytest
