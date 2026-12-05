@@ -118,6 +118,9 @@ docker run --rm stream-vq-runtime pytest tests/unit/test_runtime_isolation.py te
 ```bash
 uv sync --frozen --no-dev
 
+# Download exported ONNX weights & example clips once from Hugging Face
+uv run --with huggingface_hub hf download pritishjr/stream-vq --local-dir checkpoints/onnx_stage_a
+
 # Two-process localhost UDP WAV loopback (reports p50/p95 codec-side latency)
 uv run python scripts/run_realtime_demo.py --mode loopback-wav \
   --artifact-dir checkpoints/onnx_stage_a \
@@ -130,22 +133,15 @@ uv run python scripts/run_realtime_demo.py --mode impairment-sweep \
   --input-wav checkpoints/onnx_stage_a/examples/example_1.wav
 ```
 
-### 4. Local Python Gradio UI (Optional)
-
-```bash
-pip install -r requirements.txt
-python app.py
-```
-
-### 5. Training, Evaluation & ONNX Export
+### 4. Training, Evaluation & ONNX Export
 
 See **[TRAINING.md](TRAINING.md)** for the full Stage A → Stage B → evaluation → ONNX/INT8 export → Hugging Face publish runbook.
 
-### 6. Development Checks
+### 5. Development Checks
 
 ```bash
 uv sync --frozen --extra train --extra dev
-make lint          # ruff + mypy across src, runtime, scripts, tests, app.py
+make lint          # ruff + mypy across src, runtime, scripts, tests
 make test          # full unit, causality, streaming equivalence, network, and integration suite
 make test-runtime  # PyTorch-free runtime isolation, packetizer, and network tests
 ```
@@ -157,8 +153,6 @@ make test-runtime  # PyTorch-free runtime isolation, packetizer, and network tes
 ```text
 .
 ├── index.html                  # Self-contained Static HF Space app (onnxruntime-web WASM)
-├── app.py                      # Local CPU-only Gradio demo (PyTorch-free)
-├── requirements.txt            # PyTorch-free / PortAudio-free Gradio requirements
 ├── TRAINING.md                 # End-to-end Stage A/B training, export, and HF publish guide
 ├── runtime/                    # Strictly PyTorch-free streaming inference & transport stack
 │   ├── inference.py            # ONNX Runtime CPU sessions + NumPy RVQ + with_fresh_state()
@@ -187,5 +181,5 @@ make test-runtime  # PyTorch-free runtime isolation, packetizer, and network tes
 GitHub Actions (`.github/workflows/ci.yaml`) enforces three independent jobs on every push and pull request:
 
 1. **`lint-and-test`:** `ruff`, `mypy`, and the full pytest suite (block-causality, no-waste gradient alignment, receptive field, `< 1e-5` streaming equivalence, ONNX parity, two-process UDP latency, and Space tests) using CPU PyTorch wheels.
-2. **`runtime-isolation`:** Installs without `[train]`, verifies `torch` is absent, verifies `requirements.txt` excludes `torch` and `sounddevice`, and runs the PyTorch-free runtime/network tests.
+2. **`runtime-isolation`:** Installs without `[train]`, verifies `torch` is absent, and runs the PyTorch-free runtime/network tests.
 3. **`docker-runtime`:** Builds `docker/Dockerfile.runtime` and verifies `import torch` fails and all `23` runtime/network tests pass inside the container.
