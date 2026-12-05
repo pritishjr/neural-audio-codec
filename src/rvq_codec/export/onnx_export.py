@@ -11,7 +11,6 @@ import torch
 import torch.nn as nn
 from torch.nn.utils.parametrize import is_parametrized, remove_parametrizations
 
-from rvq_codec.evaluation.evaluate import load_codec_from_checkpoint
 from rvq_codec.models.codec import Codec
 from rvq_codec.models.decoder import Decoder
 from rvq_codec.models.encoder import Encoder
@@ -193,23 +192,3 @@ def export_codec_to_onnx(
         "codebooks": codebooks_path,
         "manifest": manifest_path,
     }
-
-
-def export_checkpoint_to_onnx(
-    checkpoint_path: str | Path,
-    output_dir: str | Path,
-    *,
-    config: ExportConfig | None = None,
-    checkpoint_commit: str | None = None,
-) -> dict[str, Path]:
-    """Load Codec from a saved checkpoint and export ONNX graphs, codebooks, and manifest."""
-    cfg = ExportConfig() if config is None else config
-    codec, _ = load_codec_from_checkpoint(checkpoint_path, device="cpu")
-    return export_codec_to_onnx(
-        codec,
-        output_dir,
-        sample_rate=cfg.sample_rate,
-        protocol_version=cfg.protocol_version,
-        opset_version=cfg.opset_version,
-        checkpoint_commit=checkpoint_commit,
-    )
