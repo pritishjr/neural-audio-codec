@@ -279,7 +279,9 @@
     let inputWav = null; // Float32Array @ 16kHz mono
     let inputClipped = false;
     let inputLabel = "";
+    let isRunning = false;
     let mediaRecorder = null;
+    let recTimer = null;
     let recordedChunks = [];
 
     function setStatus(msg, cls = "") {
@@ -729,7 +731,7 @@
       origMetaEl.textContent = `${label} (${dur} s${clipped ? ", capped" : ""})`;
       drawWaveform($("origWave"), wav);
       drawLogMel($("origSpec"), wav);
-      if (manifest) runBtn.disabled = false;
+      if (manifest && !isRunning) runBtn.disabled = false;
     }
 
     async function loadExample(idx) {
@@ -746,7 +748,11 @@
 
     // Main streaming pipeline
     async function runPipeline() {
-      if (!inputWav) return;
+      if (!inputWav || isRunning) return;
+      isRunning = true;
+      const clipWav = inputWav;
+      const clipLabel = inputLabel;
+      const clipCapped = inputClipped;
       runBtn.disabled = true;
       progEl.hidden = false;
       progEl.value = 0;
@@ -759,16 +765,17 @@
         const reorderProb = parseFloat($("reorderPct").value) / 100.0;
         const plcMode = $("plcMode").value;
         const precision = $("precision").value;
-        const seed = parseInt($("seed").value, 10) || 42;
+        const parsedSeed = parseInt($("seed").value, 10);
+        const seed = Number.isNaN(parsedSeed) ? 42 : parsedSeed;
 
         const { enc, dec } = await getSessions(precision);
         const hop = manifest.hop;
         const D = manifest.D;
         const frameMs = (hop / manifest.sample_rate) * 1000.0;
-        const origLen = inputWav.length;
+        const origLen = clipWav.length;
         const numFrames = Math.ceil(origLen / hop);
         const padded = new Float32Array(numFrames * hop);
-        padded.set(inputWav);
+        padded.set(clipWav);
 
         let encStates = initZeroStates(manifest.encoder_state_shapes);
         let decStates = initZeroStates(manifest.decoder_state_shapes);
@@ -922,16 +929,27 @@
           ["Simulated Codec Delay", `p50 ${percentile(delaysMs, 50).toFixed(1)} ms / p95 ${percentile(delaysMs, 95).toFixed(1)} ms`],
           ["Frames (sent / decoded / PLC)", `${numFrames} / ${framesDecoded} / ${plcCount}`],
           ["Dropped (late / dup / overflow)", `${jb.droppedLate} / ${jb.droppedDuplicate} / ${jb.droppedOverflow}`],
-          ["Input Clip", `${inputLabel}${inputClipped ? " (capped at 10 s)" : ""}`],
+          ["Input Clip", `${clipLabel}${clipCapped ? " (capped at 10 s)" : ""}`],
         ];
-        statsBody.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+        statsBody.replaceChildren(
+          ...rows.map(([k, v]) => {
+            const tr = document.createElement("tr");
+            const tdK = document.createElement("td");
+            const tdV = document.createElement("td");
+            tdK.textContent = k;
+            tdV.textContent = v;
+            tr.append(tdK, tdV);
+            return tr;
+          })
+        );
         progEl.value = 100;
         setStatus(`Done! Processed ${numFrames} frames in browser WASM.`, "ok");
       } catch (err) {
         console.error(err);
         setStatus(`Error: ${err.message}`, "err");
       } finally {
-        runBtn.disabled = false;
+        isRunning = false;
+        runBtn.disabled = !inputWav;
       }
     }
 
@@ -970,9 +988,12 @@
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         recordedChunks = [];
-        mediaRecorder = new MediaRecorder(stream);
-        mediaRecorder.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
-        mediaRecorder.onstop = async () => {
+        const rec = new MediaRecorder(stream);
+        mediaRecorder = rec;
+        rec.ondataavailable = (ev) => { if (ev.data.size > 0) recordedChunks.push(ev.data); };
+        rec.onstop = async () => {
+          clearTimeout(recTimer);
+          recTimer = null;
           stream.getTracks().forEach((t) => t.stop());
           btn.textContent = "● Record Mic";
           btn.classList.remove("recording");
@@ -985,12 +1006,13 @@
             setStatus(`Mic decode failed: ${err.message}`, "err");
           }
         };
-        mediaRecorder.start();
+        rec.start();
         btn.textContent = "■ Stop Recording";
         btn.classList.add("recording");
         setStatus("Recording from microphone (auto-stops at 10 s)…");
-        setTimeout(() => {
-          if (mediaRecorder && mediaRecorder.state === "recording") mediaRecorder.stop();
+        clearTimeout(recTimer);
+        recTimer = setTimeout(() => {
+          if (rec.state === "recording") rec.stop();
         }, MAX_SECONDS * 1000);
       } catch (err) {
         setStatus(`Microphone access denied: ${err.message}`, "err");
@@ -1004,7 +1026,7 @@
       try {
         await getSessions("int8");
         await loadExample(1);
-        runBtn.disabled = false;
+        runBtn.disabled = !inputWav || isRunning;
       } catch (err) {
         console.error(err);
         setStatus(`Startup error: ${err.message}`, "err");
